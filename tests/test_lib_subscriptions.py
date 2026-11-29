@@ -278,19 +278,18 @@ class SubscriptionApplicationTestCase(MyTestCase):
         mock_get_subscription.assert_not_called()
         mock_token_users.assert_not_called()
 
-    def test_07_freeradius_is_metered_like_the_server(self):
-        # FreeRADIUS is covered by the server's subscription and counts against the same
-        # free tier, so it resolves to "privacyidea" for metering and for display.
-        self.assertEqual("privacyidea", get_metered_application("FreeRADIUS"))
+    def test_07_freeradius_is_displayed_under_server_but_never_metered(self):
+        self.assertEqual("freeradius", get_metered_application("FreeRADIUS"))
         self.assertEqual("privacyidea", get_subscription_owner("FreeRADIUS"))
-        self.assertEqual(APPLICATIONS["privacyidea"], APPLICATIONS[get_metered_application("FreeRADIUS")])
+        self.assertNotIn(get_metered_application("FreeRADIUS"), APPLICATIONS)
 
         with mock.patch("privacyidea.lib.subscriptions.get_users_with_active_tokens",
-                        return_value=0):
+                        return_value=100_000) as count_users:
             with mock.patch("privacyidea.lib.subscriptions.get_subscription",
-                            return_value=[]) as mock_get_subscription:
+                            return_value=[]) as get_subscription_mock:
                 self.assertTrue(check_subscription("FreeRADIUS"))
-        mock_get_subscription.assert_called_once_with("privacyidea")
+        get_subscription_mock.assert_not_called()
+        count_users.assert_not_called()
 
     def test_08_simplesamlphp_checks_the_legacy_application_name_too(self):
         # "simplesamlphp" and "privacyidea-simplesamlphp" were merged into one product
