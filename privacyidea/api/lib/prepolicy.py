@@ -98,7 +98,7 @@ from privacyidea.lib.policies.actions import (PolicyAction, policy_write_action,
                                               ADMIN_ACTIONS_WITHOUT_TARGET)
 from privacyidea.lib.policies.helper import (check_max_auth_fail, check_max_auth_success,
                                              DEFAULT_JWT_VALIDITY, admin_granted_realms, policy_realm_names,
-                                             admin_granted_resolvers)
+                                             admin_granted_resolvers, get_policy_visibility_scopes)
 from privacyidea.lib.policy import Match, PolicyClass, check_pin
 from privacyidea.lib.policy import SCOPE, REMOTE_USER
 from privacyidea.lib.realm import get_realms, split_realms, normalize_realm_name, get_ordered_resolvers
