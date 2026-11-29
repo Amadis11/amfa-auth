@@ -257,7 +257,7 @@ describe("CaConnectorsComponent", () => {
 
       const state: HTMLElement = fixture.nativeElement.querySelector("app-table-state");
       expect(state.querySelector("button")?.textContent).toContain("Create CA Connector");
-      expect(state.textContent).toContain("Create a CA connector to issue and manage certificates from privacyIDEA.");
+      expect(state.textContent).toContain("Create a CA connector to issue and manage certificates from AMFA.");
     });
 
     it("offers neither button nor hint without caconnectorwrite", () => {
