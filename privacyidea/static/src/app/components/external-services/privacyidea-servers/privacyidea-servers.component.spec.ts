@@ -258,7 +258,7 @@ describe("PrivacyideaServersComponent", () => {
       const state: HTMLElement = fixture.nativeElement.querySelector("app-table-state");
       expect(state.querySelector("button")?.textContent).toContain("Create PrivacyIDEA Server");
       expect(state.textContent).toContain(
-        "Create a privacyIDEA server to forward authentication requests to another instance."
+        "Create a AMFA server to forward authentication requests to another instance."
       );
     });
 

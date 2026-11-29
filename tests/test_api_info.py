@@ -117,8 +117,8 @@ class IntegrationsTest(MyApiTestCase):
         with self.app.test_request_context('/info/integrations', method='GET'):
             res = self.app.full_dispatch_request()
             self.assertEqual(401, res.status_code, res)
-            # AUTHENTICATE_MISSING_RIGHT
-            self.assertEqual(4306, res.json.get("result").get("error").get("code"))
+            # AUTHENTICATE_AUTH_HEADER: missing credentials, not an authenticated user lacking rights
+            self.assertEqual(4033, res.json.get("result").get("error").get("code"))
 
     def test_03_webui_entry_matches_the_console_user_agent(self):
         # The console sends ``AMFA-WebUI/<version>`` as its User-Agent header. The policy

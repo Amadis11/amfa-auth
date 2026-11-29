@@ -28,8 +28,8 @@ export const MOCK_INTEGRATIONS: Integration[] = [
   {
     id: "privacyidea-app",
     label: "privacyIDEA Authenticator App",
-    agent_names: ["AMFA-App"],
-    policy_value: "AMFA-App",
+    agent_names: ["privacyIDEA-App"],
+    policy_value: "privacyIDEA-App",
     product_id: "privacyidea authenticator",
     api_client: false,
     dashboard: true,
@@ -100,8 +100,8 @@ export const MOCK_INTEGRATIONS: Integration[] = [
   {
     id: "privacyidea-keycloak",
     label: "Keycloak",
-    agent_names: ["AMFA-Keycloak"],
-    policy_value: "AMFA-Keycloak",
+    agent_names: ["privacyIDEA-Keycloak"],
+    policy_value: "privacyIDEA-Keycloak",
     product_id: "privacyidea-keycloak",
     api_client: true,
     dashboard: true,
@@ -136,8 +136,8 @@ export const MOCK_INTEGRATIONS: Integration[] = [
   {
     id: "privacyidea-shibboleth",
     label: "Shibboleth",
-    agent_names: ["AMFA-Shibboleth"],
-    policy_value: "AMFA-Shibboleth",
+    agent_names: ["privacyIDEA-Shibboleth"],
+    policy_value: "privacyIDEA-Shibboleth",
     product_id: "privacyidea-shibboleth",
     api_client: true,
     dashboard: true,
@@ -160,8 +160,8 @@ export const MOCK_INTEGRATIONS: Integration[] = [
   {
     id: "privacyidea-ldap-proxy",
     label: "LDAP Proxy",
-    agent_names: ["AMFA-LDAP-Proxy"],
-    policy_value: "AMFA-LDAP-Proxy",
+    agent_names: ["privacyIDEA-LDAP-Proxy"],
+    policy_value: "privacyIDEA-LDAP-Proxy",
     product_id: "privacyidea-ldap-proxy",
     api_client: false,
     dashboard: false,
@@ -172,7 +172,7 @@ export const MOCK_INTEGRATIONS: Integration[] = [
   {
     id: "privacyidea-webui",
     label: "AMFA WebUI",
-    agent_names: ["AMFA-WebUI"],
+    agent_names: ["AMFA-WebUI", "privacyIDEA-WebUI"],
     policy_value: "AMFA-WebUI",
     product_id: null,
     api_client: false,

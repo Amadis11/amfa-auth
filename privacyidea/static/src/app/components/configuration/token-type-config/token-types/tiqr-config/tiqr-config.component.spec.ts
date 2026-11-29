@@ -35,7 +35,7 @@ import { touchAll } from "@utils/form-state.utils";
 import { axe } from "@testing/axe";
 
 const REG_SERVER_PLACEHOLDER = "http://pi.server/ttype/tiqr";
-const LOGO_URL_PLACEHOLDER = "https://pi.server/static/css/privacyIDEA1.png";
+const LOGO_URL_PLACEHOLDER = "https://pi.server/static/css/AMFA1.png";
 const INFO_URL_PLACEHOLDER = "https://www.privacyidea.org";
 
 describe("TiqrConfigComponent", () => {

@@ -193,7 +193,7 @@ overall policy concept.
 @prepolicy(force_server_generate_key, request)
 @postpolicy(remove_new_token_on_error(save_pin_change), request)
 @event("token_init", request, g)
-@postpolicy(check_verify_enrollment, request)
+@postpolicy(remove_new_token_on_error(check_verify_enrollment), request)
 @CheckSubscription(request)
 @log_with(log, log_entry=False)
 def init():

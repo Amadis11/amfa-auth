@@ -93,9 +93,8 @@ class RefillTransactionTests(unittest.TestCase):
              ("info", "refilltoken", "refill-test", False),
              ("counter", 3, False)],
         )
-        # Only the commit that ends the reading transaction runs before the
-        # caller's own commit: no counter and no rotation is persisted early.
-        self.assertEqual(fake_db.session.commit.call_count, 1)
+        # The API already owns the lock in atomic mode: no commit at all.
+        self.assertEqual(fake_db.session.commit.call_count, 0)
 
     def test_bad_otp_cannot_commit_or_rotate_anything(self):
         token = FakeHOTP()
@@ -127,6 +126,10 @@ class RefillTransactionTests(unittest.TestCase):
             "response.set_data(json.dumps(content))",
             "db.session.commit()",
         ]
+        # The preliminary read-only transaction ends before the lock.
+        lock = handler.index("with_for_update()")
+        self.assertEqual(handler[:lock].count("db.session.commit()"), 1)
+        handler = handler[lock:]
         offsets = [handler.index(item) for item in ordered]
         self.assertEqual(offsets, sorted(offsets))
         # Signing may fail (bad key / unavailable key); do not commit a consumed
@@ -139,7 +142,10 @@ class RefillTransactionTests(unittest.TestCase):
             "\ndef _challenge_owner(", 1
         )[0]
         signed = handler.index('signed_auth_items({"offline": [refill_item]})')
-        commit = handler.index("db.session.commit()")
+        lock = handler.index("with_for_update()")
+        self.assertEqual(handler[:lock].count("db.session.commit()"), 1)
+        self.assertEqual(handler[lock:].count("db.session.commit()"), 1)
+        commit = handler.index("db.session.commit()", lock)
         self.assertLess(signed, commit, "transaction was committed before signature generation")
 
     def test_noncommitting_tokenclass_helpers_cover_failcounter_cleanup(self):

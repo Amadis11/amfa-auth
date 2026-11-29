@@ -771,7 +771,7 @@ class IdResolver(UserIdResolver):
                 # polaczenia z numerem bledu zamiast stanu konta. Zmierzone 07.11.2026 na stacji 145
                 # (zgloszenie #1456): przy odcietym DC w dzienniku bylo `LDAPIdResolver:706`, a
                 # `lib/user.py` lapal to dopiero w ogolnym `except Exception`.
-                log.info(f"Katalog nieosiagalny przy wiazaniu do katalogu: {ex!r}")
+                log.error(f"Error performing bind operation: {ex}!")
                 # Tresc komunikatu zostaje taka, jaka pinuje upstream (`test_06_user_with_failing_resolver`):
                 # rozroznienie „katalog nieosiagalny" niesie TYP wyjatku, a nie tekst. Zmiana tekstu
                 # przewracalaby kontrakt na komunikat, ktorego #1456 nie dotyczy.

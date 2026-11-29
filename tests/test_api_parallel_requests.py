@@ -19,11 +19,14 @@ from unittest import mock
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from flask import request
+
+import privacyidea.api.validate as validate_module
 import privacyidea.lib.applications.offline as offline_module
 import privacyidea.lib.containerclass as containerclass_module
 import privacyidea.lib.passwordreset as passwordreset_module
 import privacyidea.lib.remembered_device as remembered_device_module
-from privacyidea.lib.applications.offline import MachineApplication, REFILLTOKEN_LENGTH, Refill
+from privacyidea.lib.applications.offline import MachineApplication, REFILLTOKEN_LENGTH
 from privacyidea.lib.challenge import get_challenges
 from privacyidea.lib.clients import create_client
 from privacyidea.lib.config import set_privacyidea_config
@@ -401,55 +404,51 @@ class ParallelCookieAndRefillTestCase(ParallelRequestTestCase):
         self.assertListEqual([200, 400], sorted(status for status, _counters, _refilltoken in results), results)
 
     def test_online_login_waits_for_a_refill_that_checked_the_refill_token(self):
-        """
-        An online login hands out offline values with a new refill token, so it writes the refill token too. If it
-        does so after a refill checked the refill token and before the refill replaced it, it must wait for the
-        refill: otherwise the refill overwrites the refill token the online login handed out, which the online
-        client then holds without it being stored.
-        """
+        """A concurrent online login must keep the new refill secret and reserve a disjoint HOTP window."""
         serial = "PARREFILLONLINE"
         self._offline_token(serial)
-        online_has_logged_in = threading.Event()
         refill_has_checked = threading.Event()
+        online_started = threading.Event()
         online_is_done = threading.Event()
-        real_generate_new_refilltoken = MachineApplication.generate_new_refilltoken
         real_safe_compare = offline_module.safe_compare
 
-        def generate_after_the_refill_checked(token: TokenClass, user_agent: str | None = None) -> str:
-            online_has_logged_in.set()
-            refill_has_checked.wait(10)
-            return real_generate_new_refilltoken(token, user_agent)
-
-        def check_and_let_the_online_login_write(stored: str, given: str) -> bool:
+        def check_and_let_the_online_login_attempt(stored: str, given: str) -> bool:
+            matched = real_safe_compare(stored, given)
             refill_has_checked.set()
-            # A refill that holds the refill token row keeps the online login waiting until this times out
-            online_is_done.wait(2)
-            return real_safe_compare(stored, given)
+            self.assertTrue(online_started.wait(10), "online login did not start")
+            self.assertFalse(online_is_done.wait(2), "online login completed while refill held the token lock")
+            return matched
 
-        def online_login() -> tuple[int, str | None]:
+        def online_login() -> tuple[int, str | None, list[int]]:
+            self.assertTrue(refill_has_checked.wait(10), "refill never reached the locked comparison")
+            online_started.set()
             try:
                 with self.app.test_client() as client:
-                    # 868912 is the value for counter 12, the stored counter
-                    response = client.post("/validate/check", data={"serial": serial, "pass": "868912"})
+                    # Refill reserves counters 12..14; counter 15 is the first online OTP afterwards.
+                    response = client.post("/validate/check", data={"serial": serial, "pass": "436521"})
                 offline = response.json.get("auth_items", {}).get("offline", [{}])[0]
-                return response.status_code, offline.get("refilltoken")
+                self.assertTrue(response.json.get("result", {}).get("value"), response.json)
+                return (response.status_code, offline.get("refilltoken"),
+                        sorted(int(counter) for counter in offline.get("response", {})))
             finally:
                 online_is_done.set()
 
-        def refill() -> tuple[int, list[int], str | None]:
-            online_has_logged_in.wait(10)
-            return self._refill(serial, "338314")
+        with mock.patch.object(offline_module, "safe_compare", check_and_let_the_online_login_attempt):
+            online, refilled = run_in_parallel(
+                self.app, [online_login, partial(self._refill, serial, "338314")])
 
-        with (mock.patch.object(MachineApplication, "generate_new_refilltoken", generate_after_the_refill_checked),
-              mock.patch.object(offline_module, "safe_compare", check_and_let_the_online_login_write)):
-            online, refilled = run_in_parallel(self.app, [online_login, refill])
-
-        online_status, online_refilltoken = online
-        self.assertEqual(200, online_status, online)
         self.assertEqual(200, refilled[0], refilled)
-        # The online login wrote last, so the refill token it handed out is the stored one
+        self.assertEqual([12, 13, 14], refilled[1])
+        online_status, online_refilltoken, online_counters = online
+        self.assertEqual(200, online_status, online)
         self.assertIsNotNone(online_refilltoken)
-        self.assertEqual(online_refilltoken, get_one_token(serial=serial).get_tokeninfo("refilltoken"))
+        # AMFA keeps the existing refill secret during an online login; only a refill rotates it.
+        self.assertEqual(refilled[2], online_refilltoken)
+        self.assertEqual(list(range(16, 26)), online_counters)
+        db.session.expire_all()
+        token = get_one_token(serial=serial)
+        self.assertEqual(26, token.token.count)
+        self.assertEqual(online_refilltoken, token.get_tokeninfo("refilltoken"))
 
     def test_delayed_refill_writes_nothing(self):
         """
@@ -466,13 +465,17 @@ class ParallelCookieAndRefillTestCase(ParallelRequestTestCase):
                 self._offline_token(serial)
                 delayed_has_read = threading.Event()
                 served_is_done = threading.Event()
-                real_refill = MachineApplication.refill
+                real_get_tokens = validate_module.get_tokens
 
-                def refill_after_the_other(token: TokenClass, password: str, *args, **kwargs) -> Refill | None:
-                    if password == delayed_otp:
-                        delayed_has_read.set()
-                        served_is_done.wait(10)
-                    return real_refill(token, password, *args, **kwargs)
+                def read_before_the_other(*args, **kwargs):
+                    tokens = real_get_tokens(*args, **kwargs)
+                    # Pause the initial read, not MachineApplication.refill: the handler
+                    # already owns its SQL row lock at that later call.
+                    if kwargs.get("serial") == serial and request.all_data.get("pass") == delayed_otp:
+                        if not delayed_has_read.is_set():
+                            delayed_has_read.set()
+                            self.assertTrue(served_is_done.wait(10), "winning refill did not complete")
+                    return tokens
 
                 def served_refill() -> tuple[int, list[int], str | None]:
                     delayed_has_read.wait(10)
@@ -481,7 +484,7 @@ class ParallelCookieAndRefillTestCase(ParallelRequestTestCase):
                     finally:
                         served_is_done.set()
 
-                with mock.patch.object(MachineApplication, "refill", refill_after_the_other):
+                with mock.patch.object(validate_module, "get_tokens", read_before_the_other):
                     delayed, served = run_in_parallel(self.app, [partial(self._refill, serial, delayed_otp),
                                                                  served_refill])
 

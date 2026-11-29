@@ -25,6 +25,7 @@ on:
   pull_request:
     branches:
       - 'master'
+      - 'amfa'
       - 'branch-*'
     paths:
       - 'deploy/docker/**'
@@ -33,6 +34,9 @@ on:
       # that stops being packaged breaks the image without touching anything under deploy/docker.
       - 'MANIFEST.in'
       - 'pyproject.toml'
+      - 'privacyidea/lib/subscriptions.py'
+      - 'privacyidea/config.py'
+      - 'tests/testdata/test.sub'
   schedule:
     # Nightly at 03:00 UTC, after the nightly unit-test runs.
     - cron: '0 3 * * *'

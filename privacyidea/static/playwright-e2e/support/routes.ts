@@ -73,7 +73,6 @@ export const OTHER_PAGES: PageRoute[] = [
   { name: "event create", path: "events/new" },
   { name: "machine resolver create", path: "configuration/machine_resolver/new" },
   { name: "periodic task create", path: "configuration/periodic-tasks/new" },
-  { name: "subscription", path: "configuration/subscription" },
   { name: "system config", path: "configuration/system" },
   { name: "ui settings", path: "configuration/ui-settings" },
   { name: "token type config", path: "configuration/tokens" },

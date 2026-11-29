@@ -303,7 +303,11 @@ class MachineApplication(MachineApplicationBase):
         # committed rows. Both locks are taken before the refresh: on MariaDB >= 11.6.2 a locking read of a row that
         # changed after the transaction's first plain read is refused with 1020.
         token_id = token.token.id
-        db.session.commit()
+        # In atomic mode the API already holds this token row lock and
+        # checked its current state and entitlement. Committing here would
+        # release that lock before the signed grant has been published.
+        if not atomic:
+            db.session.commit()
         lock_token_row(Token.id == token_id)
         stored = db.session.execute(select(TokenInfo.Value)
                                     .where(TokenInfo.token_id == token_id, TokenInfo.Key == key)
@@ -342,8 +346,8 @@ class MachineApplication(MachineApplicationBase):
                 counter_diff = matching_count - first_offline_counter + 1
                 otps = MachineApplication._hash_offline_otps(token, otppin, counter_diff, rounds)
                 token.write_tokeninfo(key="offline_counter", value=count, commit_db_session=False)
-            new_refilltoken = geturandom(REFILLTOKEN_LENGTH, hex=True)
-            token.write_tokeninfo(key, new_refilltoken, commit_db_session=False)
+            new_refilltoken = MachineApplication.generate_new_refilltoken(
+                token, user_agent, commit_db_session=False)
             if token.type.lower() == "hotp":
                 if atomic:
                     # The caller signs the response material before committing: stage the counter so the

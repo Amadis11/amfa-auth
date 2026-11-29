@@ -126,6 +126,14 @@ test.describe("Content Security Policy, admin pages", () => {
     test.skip(!CSP_ENABLED, NOT_ENABLED);
   });
 
+  test("retired subscription URL redirects under CSP", async ({ page }) => {
+    const response = await load(page, "configuration/subscription");
+    await expectAdminPage(page);
+    await expectPath(page, "dashboard");
+    await waitForData(page);
+    await expectNothingBlocked(page, response);
+  });
+
   for (const route of ALL_PAGES) {
     test(`${route.name}: the policy blocks nothing`, async ({ page }) => {
       const response = await load(page, route.path);

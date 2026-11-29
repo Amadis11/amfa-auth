@@ -109,8 +109,9 @@ class RefillLockTests(unittest.TestCase):
 
     def test_negative_control_without_the_lock(self) -> None:
         zlamane = zrodlo().replace(
-            "db.session.execute(select(Token.id).where(Token.serial == serial).with_for_update()).first()", ""
+            "locked_id = db.session.execute(select(Token.id).where(Token.id == token_id)\n                                       .with_for_update()).scalar_one_or_none()", ""
         )
+        self.assertNotEqual(zlamane, zrodlo(), "mutacja musi zmienic zrodlo")
         self.assertNotEqual(problemy(zlamane), [], "regula musi zapalic sie po zdjeciu zamka")
 
     def test_negative_control_validity_checked_before_lock(self) -> None:
@@ -118,7 +119,7 @@ class RefillLockTests(unittest.TestCase):
         section = cialo_funkcji(source, "offlinerefill")
         # Insert a premature validity check before the lock. The guard must
         # detect it even if the correct check still exists later on.
-        lock = "db.session.execute(select(Token.id).where(Token.serial == serial).with_for_update()).first()"
+        lock = "locked_id = db.session.execute(select(Token.id).where(Token.id == token_id)\n                                       .with_for_update()).scalar_one_or_none()"
         self.assertIn(lock, section)
         moved = source.replace(lock, "if not token.check_all(message_list): " + lock, 1)
         self.assertIn(
@@ -132,13 +133,14 @@ class RefillLockTests(unittest.TestCase):
 
     def test_negative_control_with_the_lock_after_the_read(self) -> None:
         linia_zamka = (
-            "db.session.execute(select(Token.id).where(Token.serial == serial).with_for_update()).first()"
+            "locked_id = db.session.execute(select(Token.id).where(Token.id == token_id)\n                                       .with_for_update()).scalar_one_or_none()"
         )
         cialo = cialo_funkcji(zrodlo(), "offlinerefill")
         # zamek przeniesiony ZA pierwszy odczyt zapisanego refilltokenu — kolejnosc jest istota poprawki
         przestawione = cialo.replace(linia_zamka, "", 1).replace(
             "MachineApplication.refill(", linia_zamka + "\n            MachineApplication.refill(", 1
         )
+        self.assertNotEqual(przestawione, cialo, "mutacja musi zmienic zrodlo")
         self.assertNotEqual(problemy(przestawione), [], "regula musi zapalic sie przy zlej kolejnosci")
 
     def test_negative_control_without_the_locking_read_in_refill(self) -> None:

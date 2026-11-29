@@ -335,8 +335,8 @@ def offlinerefill():
         use, the refilltoken is wrong, the calling machine cannot be
         identified from the user agent (WebAuthn/Passkey), or the
         token owner is not entitled to offline issuance. With the
-        offline signer enabled the server re-checks the signed
-        deployment-flags allowlist on every refill; an unentitled
+        offline signer enabled the server re-checks native AUTH policy
+        and token-owner entitlement on every refill; an unentitled
         owner is refused here instead of being signed.
     """
     serial = get_required(request.all_data, "serial")
@@ -354,7 +354,16 @@ def offlinerefill():
         # joins and PostgreSQL rejects FOR UPDATE on their nullable side.
         # Acquire the narrowly scoped lock first, then refresh ORM state and
         # check validity before reading attachments or issuing new OTPs.
-        db.session.execute(select(Token.id).where(Token.serial == serial).with_for_update()).first()
+        token_id = token.token.id
+        # Finish the read-only transaction before the locking read (MariaDB
+        # can reject a row changed since the first snapshot read). From this
+        # lock through entitlement, refill, signing and publication there
+        # must be no intermediate commit.
+        db.session.commit()
+        locked_id = db.session.execute(select(Token.id).where(Token.id == token_id)
+                                       .with_for_update()).scalar_one_or_none()
+        if locked_id is None:
+            raise ParameterError(_("The token does not exist"))
         db.session.refresh(token.token)
         # get_tokens() may have loaded TokenInfo before the FOR UPDATE wait.
         # Discard that ORM snapshot before comparing the rotated secret.
@@ -364,7 +373,7 @@ def offlinerefill():
             reason = token.auth_details.get(AUTH_EVENT_REASON_KEY)
             log.info(f"Failed to offline refill: {message_list}")
             raise ParameterError(_("The token is not valid."))
-        # Every successful refill is a NEW issuance: check membership in AD
+        # Every successful refill is a NEW issuance: check current token-owner entitlement
         # BEFORE reserving counters or rotating any refill credential.
         from privacyidea.lib.amfa_offline_signatures import signing_enabled
         offline_claims = None
@@ -973,8 +982,8 @@ def _handle_fido2_auth(context: dict, credential_id: str):
                                                   user_agent=request.user_agent.string,
                                                   user_verification=user_verification)
                 except OfflineEntitlementError as ex:
-                    # Online AD entitlement for offline issuance is checked before signing.
-                    # A missing or stale signed deployment-flags document must not fail the
+                    # Native AUTH policy and token-owner entitlement are checked before signing.
+                    # A denied offline policy must not fail the
                     # enrollment itself: the passkey stays enrolled and usable online, the
                     # machine keeps the offline attachment, and the next online login can
                     # still carry the bag once the allowlist is published (#1605).

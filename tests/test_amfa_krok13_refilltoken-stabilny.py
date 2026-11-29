@@ -15,7 +15,7 @@ albo usunal rotacje przy refillu, jeden z przypadkow czerwienieje.
 **Zmiana po nalozeniu podstawy v3.14.1:** rotacja przeniosla sie z `offlinerefill` do
 `MachineApplication.refill()` — podstawa przejela nasze utwardzenie i wykonuje porownanie
 refilltokenu, wydanie partii i rotacje pod jednym zamkiem wiersza. `offlinerefill` wola wiec
-`MachineApplication.refill(...)`, a sam zapis nowego refilltokenu (`geturandom(REFILLTOKEN_LENGTH`)
+`MachineApplication.refill(...)`, a sam zapis nowego refilltokenu (`generate_new_refilltoken`)
 siedzi w `offline.py`. Straznik pilnuje obu koncow tej drogi.
 
 **Granica:** to straznik ksztaltu zrodla (kto wola co i w jakiej kolejnosci), nie pomiar zachowania
@@ -37,7 +37,7 @@ REUSE_FIRST = "existing_refilltoken("
 # Jedno wejscie refillu po nalozeniu podstawy: porownanie, wydanie partii i rotacja pod zamkiem.
 REFILL_ENTRY = "MachineApplication.refill("
 # Zapis nowego refilltokenu wewnatrz `refill` (podstawa) — bez niego zapas przestalby sie odnawiac.
-ROTACJA_W_REFILL = "geturandom(REFILLTOKEN_LENGTH"
+ROTACJA_W_REFILL = "new_refilltoken = MachineApplication.generate_new_refilltoken("
 
 
 def cialo_funkcji(text: str, nazwa: str) -> str:
@@ -134,7 +134,7 @@ class StableRefillTokenTests(unittest.TestCase):
         # Druga strona umowy: samo wejscie zostaje, ale `refill` przestaje zapisywac nowy token.
         cialo = cialo_funkcji(self.offline, "refill")
         zlamane_cialo, replacements = re.subn(
-            re.escape("new_refilltoken = geturandom(REFILLTOKEN_LENGTH, hex=True)"),
+            r"new_refilltoken = MachineApplication\.generate_new_refilltoken\(\s*token, user_agent, commit_db_session=False\)",
             "new_refilltoken = stored",
             cialo,
         )

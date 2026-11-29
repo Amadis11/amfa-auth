@@ -74,7 +74,7 @@ from privacyidea.lib.realm import delete_realm
 from privacyidea.lib.realm import set_realm as create_realm
 from privacyidea.lib.token import (init_token, get_tokens, remove_token,
                                    set_realms, check_user_pass, unassign_token,
-                                   enable_token)
+                                   enable_token, get_dynamic_policy_definitions)
 from privacyidea.lib.tokenclass import DATE_FORMAT
 from privacyidea.lib.tokens.applicationspecificpasswordtoken import ApplicationSpecificPasswordTokenClass
 from privacyidea.lib.tokens.certificatetoken import ACTION as CERTIFICATE_ACTION
