@@ -61,7 +61,8 @@ export class IntegrationsService implements IntegrationsServiceInterface {
   private readonly integrationsBaseUrl = environment.proxyUrl + "/info/integrations";
 
   integrationsResource = httpResource<PiResponse<Integration[]>>(() => {
-    if (this.authService.isSelfServiceUser()) return undefined;
+    // The public integration catalog is also used by the self-service authentication log.
+    if (this.authService.isSelfServiceUser() && !this.contentService.onAuthenticationLog()) return undefined;
     if (
       !this.contentService.onDashboard() &&
       !this.contentService.onApiClients() &&
