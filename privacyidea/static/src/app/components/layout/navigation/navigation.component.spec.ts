@@ -146,7 +146,7 @@ describe("NavigationComponent (async, no RouterTestingModule, no MatSnackBar)", 
     it("opens the support page without a support mail", () => {
       component.openSupport();
 
-      expect(openSpy).toHaveBeenCalledWith("https://netknights.it/support_link_admin", "_blank");
+      expect(openSpy).toHaveBeenCalledWith("https://amitronic.pl/", "_blank");
     });
   });
 
