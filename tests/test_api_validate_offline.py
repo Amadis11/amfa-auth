@@ -732,3 +732,121 @@ class AValidateOfflineTestCase(MyApiTestCase):
             if any(p.name == "amfa-test-offline-hotp" for p in Policy.query.all()):
                 delete_policy("amfa-test-offline-hotp")
 
+    def test_06_existing_hotp_gains_offline_on_next_online_login(self):
+        """Grant/withdraw offline on an already issued token, without manual attachment."""
+        from privacyidea.lib.machine import list_machine_tokens
+        serial = "AMFA-AUTO-OFFLINE-HOTP"
+        policy = "amfa-test-auto-offline-hotp"
+        init_token({"serial": serial, "otpkey": self.otpkey, "type": "hotp", "pin": "pin"},
+                   user=User("cornelius", self.realm1))
+
+        def login():
+            token = get_tokens(serial=serial)[0]
+            success, _, values = token.get_multi_otp(count=1)
+            self.assertTrue(success)
+            password = "pin" + next(iter(values["otp"].values()))
+            with self.app.test_request_context("/validate/check", method="POST",
+                                               data={"serial": serial, "pass": password},
+                                               environ_base={"REMOTE_ADDR": "192.168.0.2"}):
+                result = self.app.full_dispatch_request().json
+            self.assertTrue(result["result"]["value"], result)
+            return result
+
+        def attachments():
+            db.session.expire_all()
+            return list_machine_tokens(serial=serial, application="offline")
+
+        environment = {
+            "AMFA_OFFLINE_ED25519_ENABLED": "1",
+            "AMFA_OFFLINE_ED25519_PRIVATE_KEY_FILE": "/test-only/ed25519.pem",
+            "AMFA_OFFLINE_ED25519_KEY_ID": "test-only",
+            "AMFA_OFFLINE_ED25519_ANCHOR_FILE": "/test-only/anchor.json",
+        }
+        try:
+            with mock.patch.dict(os.environ, environment), mock.patch(
+                    "privacyidea.lib.amfa_offline_signatures._load_key",
+                    return_value=Ed25519PrivateKey.generate()), mock.patch(
+                    "privacyidea.lib.amfa_offline_signatures._load_anchor",
+                    return_value=dict(LAB_ANCHOR)), mock.patch(
+                    "privacyidea.lib.amfa_offline_entitlement.get_resolver_object",
+                    return_value=_directory_with_groups([HOTP_OFFLINE_GROUP])), mock.patch(
+                    "privacyidea.lib.amfa_offline_subject.offline_subject",
+                    side_effect=lambda user, resolver: {"account_sid": "S-1-5-21-1-2-3-1001",
+                                                        "realm": user.realm}):
+                self.assertEqual([], attachments())
+                self.assertNotIn("auth_items", login())
+                self.assertEqual([], attachments())
+                set_policy(policy, scope=SCOPE.AUTH, realm=self.realm1, user="cornelius",
+                           action="amfa_offline_hotp=allow")
+
+                # A failed signer must roll back the auto-attachment too.
+                with mock.patch("privacyidea.lib.amfa_offline_signatures.signed_auth_items",
+                                side_effect=RuntimeError("test signer unavailable")):
+                    self.assertNotIn("auth_items", login())
+                self.assertEqual([], attachments())
+                self.assertIsNone(get_tokens(serial=serial)[0].get_tokeninfo("refilltoken"))
+
+                first = login()["auth_items"]["offline"][0]
+                first_item = json.loads(base64.b64decode(first["signed_payload"], validate=True))
+                self.assertEqual("hotp", first_item["offline_grant"])
+                self.assertEqual(1, len(attachments()))
+                attachment_id = attachments()[0]["id"]
+                second = login()["auth_items"]["offline"][0]
+                second_item = json.loads(base64.b64decode(second["signed_payload"], validate=True))
+                self.assertEqual(first_item["refilltoken"], second_item["refilltoken"])
+                self.assertEqual([attachment_id], [a["id"] for a in attachments()])
+                delete_policy(policy)
+                self.assertNotIn("auth_items", login())
+                self.assertEqual([attachment_id], [a["id"] for a in attachments()])
+        finally:
+            remove_token(serial)
+            if any(p.name == policy for p in Policy.query.all()):
+                delete_policy(policy)
+
+    def test_07_auto_attachment_fido2_passkey_and_unsupported_types(self):
+        """Exercise persisted attachment creation for both FIDO token types."""
+        from privacyidea.lib.machine import get_auth_items, list_machine_tokens
+        from privacyidea.lib.amfa_offline_entitlement import OfflineEntitlementError
+
+        for kind in ("webauthn", "passkey", "totp"):
+            with self.subTest(kind=kind):
+                serial = "AMFA-AUTO-OFFLINE-" + kind.upper()
+                record = Token(serial, tokentype=kind)
+                record.save()
+                try:
+                    with mock.patch.dict(os.environ, {"AMFA_OFFLINE_ED25519_ENABLED": "1"}), mock.patch(
+                            "privacyidea.lib.token.get_one_token",
+                            return_value=SimpleNamespace(token=record, check_all=lambda _: True)), mock.patch(
+                            "privacyidea.lib.amfa_offline_entitlement.offline_claims_for_token",
+                            side_effect=OfflineEntitlementError("denied")) as claims, mock.patch(
+                            "privacyidea.lib.machine.get_auth_item",
+                            return_value={"response": {"credentialId": "fixture"}}) as serializer:
+                        def issue():
+                            return get_auth_items(serial=serial, application="offline",
+                                                  defer_offline_commit=True)
+
+                        if kind == "totp":
+                            self.assertEqual({}, issue())
+                            claims.assert_not_called()
+                            serializer.assert_not_called()
+                            db.session.rollback()
+                            continue
+                        with self.assertRaises(OfflineEntitlementError):
+                            issue()
+                        db.session.rollback()
+                        self.assertEqual([], list_machine_tokens(serial=serial, application="offline"))
+                        claims.side_effect = None
+                        claims.return_value = {"offline_grant": "fido2"}
+                        self.assertIn("offline", issue())
+                        db.session.rollback()
+                        self.assertEqual([], list_machine_tokens(serial=serial, application="offline"))
+                        self.assertIn("offline", issue())
+                        db.session.commit()
+                        original = list_machine_tokens(serial=serial, application="offline")
+                        self.assertEqual(1, len(original))
+                        self.assertIn("offline", issue())
+                        db.session.commit()
+                        self.assertEqual(original, list_machine_tokens(serial=serial, application="offline"))
+                finally:
+                    remove_token(serial)
+

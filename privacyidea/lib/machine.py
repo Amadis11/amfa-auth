@@ -459,6 +459,58 @@ def _get_host_identifier(hostname, machine_id, resolver_name):
     return machine_id, resolver_name
 
 
+def _signed_offline_attachments(serial):
+    """Resolve or provision the internal offline attachment under the token lock.
+
+    Only called for successful online authentication with signed issuance.
+    The actual token owner must have a current AUTH allow before creating
+    an any-machine attachment. Existing administrative options are preserved.
+    The caller owns the transaction: never use attach_token(), which commits
+    before the signed response is ready.
+    """
+    from privacyidea.lib.token import get_one_token
+    from privacyidea.lib.amfa_offline_entitlement import offline_claims_for_token
+
+    # Lock narrow columns, not joined ORM objects (PostgreSQL rejects FOR UPDATE
+    # on the nullable side of a join). All initial issuers/refills share this lock.
+    row = db.session.execute(
+        select(Token.id, Token.tokentype).where(Token.serial == serial)
+        .with_for_update()
+    ).one_or_none()
+    if row is None or row[1].lower() not in ("hotp", "webauthn", "passkey"):
+        return []
+    token_id, token_type = row
+    # A locking read is required here, not a relationship cached before the
+    # parent lock: another HA node may just have created the attachment.
+    attachment_ids = db.session.execute(
+        select(MachineToken.id).where(MachineToken.token_id == token_id,
+                                      MachineToken.application == "offline")
+        .order_by(MachineToken.id).with_for_update()
+    ).scalars().all()
+    if not attachment_ids:
+        token = get_one_token(serial=serial)
+        db.session.refresh(token.token)
+        db.session.expire(token.token, ["info_list"])
+        if not token.check_all([]):
+            return []
+        offline_claims_for_token(token)
+        attachment = MachineToken(token_id=token_id, application="offline")
+        db.session.add(attachment)
+        db.session.flush()
+        attachment_ids = [attachment.id]
+
+    result = []
+    for attachment_id in attachment_ids:
+        options = dict(db.session.execute(
+            select(MachineTokenOptions.mt_key, MachineTokenOptions.mt_value)
+            .where(MachineTokenOptions.machinetoken_id == attachment_id)
+            .with_for_update()
+        ).all())
+        result.append({"application": "offline", "type": token_type,
+                       "serial": serial, "id": attachment_id, "options": options})
+    return result
+
+
 def get_auth_items(hostname=None, application=None, serial=None, challenge=None, filter_param=None, user_agent=None,
                    user_verification=None, defer_offline_commit=False):
     """
@@ -498,8 +550,13 @@ def get_auth_items(hostname=None, application=None, serial=None, challenge=None,
                  ] }
     """
     auth_items = {}
-    machine_tokens = list_machine_tokens(hostname=hostname, serial=serial, application=application,
-                                         filter_params=filter_param)
+    from privacyidea.lib.amfa_offline_signatures import signing_enabled
+    if (defer_offline_commit and application == "offline" and serial
+            and not hostname and not filter_param and signing_enabled()):
+        machine_tokens = _signed_offline_attachments(serial)
+    else:
+        machine_tokens = list_machine_tokens(hostname=hostname, serial=serial, application=application,
+                                             filter_params=filter_param)
 
     for machine_token in machine_tokens:
         try:
