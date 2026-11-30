@@ -772,9 +772,10 @@ def save_pin_change(request, response, serial=None):
 def offline_info(request, response):
     """
     This decorator is used with the function /validate/check.
-    It is not triggered by an ordinary policy but by a MachineToken definition.
-    If for the given Token an offline application is defined, the hashes of OTP values or FIDO2 credential information
-    is added to the response.
+    For signed AMFA issuance the current token-owner AUTH policy can provision
+    a missing internal any-machine offline attachment on successful login.
+    Existing attachments retain their options; unsigned legacy issuance still
+    requires an explicit attachment. Only signed authorized data is published.
 
     The FIDO2 user verification requirement is resolved here, at a place that has the policy context, and is passed
     on with the offline data: the client enforces the requirement offline and cannot resolve the policy itself.
