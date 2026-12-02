@@ -515,6 +515,21 @@ def auth_lastauth(wrapped_function: Callable, user_or_serial: User | str, passw:
     return res, reply_dict
 
 
+def _amfa_local_token_without_password(user, token, pin):
+    """Allow an empty token PIN only for an explicitly passwordless local account."""
+    if (pin != "" or user.realm != "defrealm"
+            or getattr(token, "pin_is_whole_credential", False)
+            or token.get_tokentype().lower() not in {"webauthn", "totp", "hotp", "paper"}
+            or not user.exist()):
+        return False
+    uid, resolver_type, resolver_name = user.get_user_identifiers()
+    if resolver_name != "amfa-local-users" or resolver_type != "sqlresolver":
+        return False
+    from privacyidea.lib.resolver import get_resolver_object
+    resolver = get_resolver_object(resolver_name)
+    return resolver.amfa_password_is_unset(uid)
+
+
 def auth_otppin(wrapped_function, *args, **kwds):
     """
     Decorator to decorate the tokenclass.check_pin function.
@@ -568,21 +583,10 @@ def auth_otppin(wrapped_function, *args, **kwds):
                     return False
 
             if list(otppin_dict)[0] == ACTIONVALUE.USERSTORE:
-                # A passwordless local account is not a userstore password success.
-                # This exception applies exclusively to token PIN verification, never
-                # to User.check_password, passthru, AD, or whole-credential tokens.
-                if (pin == "" and user.realm == "defrealm"
-                        and not getattr(token, "pin_is_whole_credential", False)
-                        and token.get_tokentype().lower() in {"webauthn", "totp", "hotp", "paper"}):
-                    from privacyidea.lib.resolver import get_resolver_object
-                    uid, resolver_type, resolver_name = user.get_user_identifiers()
-                    if uid is not None and resolver_name == "amfa-local-users" and resolver_type == "sqlresolver":
-                        resolver = get_resolver_object(resolver_name)
-                        if resolver.table == "amfa_local_users" and resolver.map.get("password") == "password_hash":
-                            info = resolver.get_user_info(uid, attributes=["password"])
-                            if info.get("password") == "!":
-                                token.auth_details[NO_FIRST_FACTOR_KEY] = True
-                                return True
+                if _amfa_local_token_without_password(user, token, pin):
+                    token.auth_details[NO_FIRST_FACTOR_KEY] = True
+                    token.auth_details.pop(AUTH_EVENT_TYPE_KEY, None)
+                    return True
                 authenticated_user = user.check_password(pin)
 
                 if token:
