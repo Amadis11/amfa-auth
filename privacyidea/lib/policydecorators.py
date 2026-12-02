@@ -568,6 +568,21 @@ def auth_otppin(wrapped_function, *args, **kwds):
                     return False
 
             if list(otppin_dict)[0] == ACTIONVALUE.USERSTORE:
+                # A passwordless local account is not a userstore password success.
+                # This exception applies exclusively to token PIN verification, never
+                # to User.check_password, passthru, AD, or whole-credential tokens.
+                if (pin == "" and user.realm == "defrealm"
+                        and not getattr(token, "pin_is_whole_credential", False)
+                        and token.get_tokentype().lower() in {"webauthn", "totp", "hotp", "paper"}):
+                    from privacyidea.lib.resolver import get_resolver_object
+                    uid, resolver_type, resolver_name = user.get_user_identifiers()
+                    if uid is not None and resolver_name == "amfa-local-users" and resolver_type == "sqlresolver":
+                        resolver = get_resolver_object(resolver_name)
+                        if resolver.table == "amfa_local_users" and resolver.map.get("password") == "password_hash":
+                            info = resolver.get_user_info(uid, attributes=["password"])
+                            if info.get("password") == "!":
+                                token.auth_details[NO_FIRST_FACTOR_KEY] = True
+                                return True
                 authenticated_user = user.check_password(pin)
 
                 if token:
