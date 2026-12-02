@@ -73,6 +73,7 @@ def test_stan_konta_z_katalogu_jest_rozpoznawany() -> None:
     import sys
     sys.path.insert(0, str(KORZEN))
     from privacyidea.lib.resolvers.LDAPIdResolver import (AD_KODY_STANU_HASLA,
+                                                          UNKNOWN_DIRECTORY_STATE,
                                                           stan_hasla_z_odpowiedzi_katalogu)
 
     ad = _kod_ad
@@ -91,7 +92,9 @@ def test_stan_konta_z_katalogu_jest_rozpoznawany() -> None:
     }
     assert AD_KODY_STANU_HASLA == oczekiwane, AD_KODY_STANU_HASLA
     for kod, stan in oczekiwane.items():
-        assert stan_hasla_z_odpowiedzi_katalogu(ad(kod)) == stan, kod
+        rozpoznanie = stan_hasla_z_odpowiedzi_katalogu(ad(kod))
+        assert rozpoznanie.reason == stan, kod
+        assert rozpoznanie.code == kod, kod
 
     # Wariant komunikatu w innym ksztalcie: inny DSID (inne wersje/locale AD), wielkie litery
     # kodu, brak ogona "v...", konczacy srednik. Parser szuka znacznika "data <kod>", wiec tekst
@@ -105,14 +108,21 @@ def test_stan_konta_z_katalogu_jest_rozpoznawany() -> None:
          "password_change_required"),
     ]
     for tekst, stan in warianty:
-        assert stan_hasla_z_odpowiedzi_katalogu({"message": tekst}) == stan, tekst
+        assert stan_hasla_z_odpowiedzi_katalogu({"message": tekst}).reason == stan, tekst
 
-    # Kody nieobslugiwane (m.in. 1792 — nie jest kodem stanu konta AD) nie moga dawac stanu.
+    # Kod spoza mapy to nie "zle haslo": parser musi zwrocic unknown razem z surowym kodem
+    # (zgloszenie #1824), a nie None, ktore dalej znaczylo zwykla odmowe.
     for kod in ("534", "1792", "0"):
-        assert stan_hasla_z_odpowiedzi_katalogu(ad(kod)) is None, kod
+        rozpoznanie = stan_hasla_z_odpowiedzi_katalogu(ad(kod))
+        assert rozpoznanie.reason == UNKNOWN_DIRECTORY_STATE, kod
+        assert rozpoznanie.code == kod, kod
 
-    assert stan_hasla_z_odpowiedzi_katalogu({"description": "invalidCredentials"}) is None
-    assert stan_hasla_z_odpowiedzi_katalogu({}) is None
+    # Brak znacznika "data " (zmieniony format komunikatu) i pusta odpowiedz tez sa nieznane -
+    # nigdy cicho jako zle poswiadczenia.
+    for brak in ({"description": "invalidCredentials"}, {}):
+        rozpoznanie = stan_hasla_z_odpowiedzi_katalogu(brak)
+        assert rozpoznanie.reason == UNKNOWN_DIRECTORY_STATE, brak
+        assert rozpoznanie.code is None, brak
 
 
 def test_stany_kont_ad_dochodza_do_stanu() -> None:
@@ -131,6 +141,7 @@ def test_stany_kont_ad_dochodza_do_stanu() -> None:
 
         from tests import ldap3mock
         from privacyidea.lib.resolvers.LDAPIdResolver import (AD_KODY_STANU_HASLA,
+                                                              DirectoryBindRejected,
                                                               DirectoryPasswordState,
                                                               IdResolver as LDAPResolver)
 
@@ -143,13 +154,19 @@ def test_stany_kont_ad_dochodza_do_stanu() -> None:
                     ldap3mock.set_bind_result(code=kod)
                     resolver = LDAPResolver()
                     resolver.loadConfig(KONFIG_AD)
+                    stan = None
+                    powod = None
                     try:
                         resolver.checkPass(dn, "niepoprawne-haslo")
-                        stan = None
                     except DirectoryPasswordState as blad:
                         stan = blad.state
+                    except DirectoryBindRejected as blad:
+                        powod = blad.reason
                     if oczekiwany == "invalid_credentials":
+                        # 52e to zwykle zle poswiadczenia - nie stan konta, ale powod maszynowy
+                        # `invalid_credentials` (zgloszenie #1824).
                         assert stan is None, f"kod {kod} nie moze byc stanem konta"
+                        assert powod == "invalid_credentials", f"kod {kod}: {powod!r}"
                     else:
                         assert stan == oczekiwany, f"kod {kod}: {stan!r} != {oczekiwany!r}"
     finally:

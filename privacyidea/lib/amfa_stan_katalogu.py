@@ -48,6 +48,13 @@ REVEALED_STATES = frozenset({
     "directory_unavailable",
 })
 
+# Powody maszynowe nieudanego bindu katalogu (zgloszenie #1824). Rozdzielaja trzy fakty, ktore
+# wczesniej mialy jedna odpowiedz: zle poswiadczenia (52e), rozpoznany stan konta (kody AD z mapy)
+# i kod spoza mapy albo zmieniony format komunikatu. Bez rozroznienia zmieniony format komunikatu
+# wygladal jak zle haslo, a diagnostyka konczyla sie na domysle.
+INVALID_CREDENTIALS = "invalid_credentials"
+UNKNOWN_DIRECTORY_STATE = "unknown_directory_state"
+
 
 def states_to_reveal(states) -> list[str]:
     """Stany konta, ktore moga trafic do odpowiedzi - czesc wspolna z REVEALED_STATES."""
@@ -108,3 +115,84 @@ def stany_katalogu_z_zadania() -> list[str]:
         if stan and stan not in stany:
             stany.append(stan)
     return stany
+
+
+# Rejestr powodu nieudanego bindu trzymamy osobno od stanu konta: powod maszynowy (zle poswiadczenia
+# 52e, nieznany kod, zmieniony format komunikatu) idzie do odpowiedzi i rejestru, ale nie jest stanem
+# do pokazania na ekranie zmiany hasla (zgloszenie #1824).
+KLUCZ_POWODOW_W_ZADANIU = "amfa_powody_bindu"
+
+
+def zapamietaj_powod_bindu(powod: str, kod: str | None = None, uzytkownik: str | None = None) -> None:
+    """Dopisuje powod nieudanego bindu katalogu do bieżącego żądania.
+
+    Poza żądaniem nie ma gdzie tego trzymać — wtedy nic nie robimy, żeby nie tworzyć stanu, który
+    nigdy nie zostanie odczytany.
+    """
+    if not powod or not has_request_context():
+        return
+    wpisy = getattr(g, KLUCZ_POWODOW_W_ZADANIU, None)
+    if wpisy is None:
+        wpisy = []
+        setattr(g, KLUCZ_POWODOW_W_ZADANIU, wpisy)
+    wpisy.append({"powod": powod, "kod": kod, "uzytkownik": uzytkownik})
+
+
+def powody_bindu_z_zadania() -> list[dict]:
+    """Zwraca powody nieudanych bindów rozpoznane w bieżącym żądaniu (w kolejności rozpoznania)."""
+    if not has_request_context():
+        return []
+    return list(getattr(g, KLUCZ_POWODOW_W_ZADANIU, []) or [])
+
+
+def zapomnij_powody_bindu(uzytkownik: str | None = None) -> None:
+    """Usuwa powody bindu dla użytkownika (albo wszystkie), gdy katalog później przyjął poświadczenie.
+
+    Kontrola poświadczenia może w jednym żądaniu pytać katalog więcej niż raz (najpierw całym
+    „hasło+OTP", potem rozdzielonym hasłem). Udany bind unieważnia wcześniejszy powód — inaczej udane
+    logowanie niosłoby powód nieudanego bindu (zgłoszenie #1824).
+    """
+    if not has_request_context():
+        return
+    wpisy = getattr(g, KLUCZ_POWODOW_W_ZADANIU, None)
+    if not wpisy:
+        return
+    if uzytkownik is None:
+        setattr(g, KLUCZ_POWODOW_W_ZADANIU, [])
+        return
+    setattr(g, KLUCZ_POWODOW_W_ZADANIU,
+            [wpis for wpis in wpisy if wpis.get("uzytkownik") != uzytkownik])
+
+
+def directory_bind_reply_keys(findings) -> dict:
+    """Pola odpowiedzi z powodem maszynowym nieudanego bindu.
+
+    Zwraca ``directory_bind_reason`` oraz ``directory_bind_code`` (o ile katalog podał kod) dla
+    ostatniego rozpoznania. Bez rozpoznania nie dodaje nic — zwykła odmowa bez sygnału katalogu nie
+    dostaje domyślnego powodu.
+    """
+    wpisy = [wpis for wpis in (findings or []) if wpis.get("powod")]
+    if not wpisy:
+        return {}
+    ostatni = wpisy[-1]
+    pola = {"directory_bind_reason": ostatni["powod"]}
+    if ostatni.get("kod"):
+        pola["directory_bind_code"] = ostatni["kod"]
+    return pola
+
+
+def record_bind_reasons(findings) -> None:
+    """Zapisuje powód nieudanego bindu do rejestru żądania (audyt ``/validate/check``)."""
+    wpisy = [wpis for wpis in (findings or []) if wpis.get("powod")]
+    if not wpisy or not has_request_context():
+        return
+    obiekt_audytu = getattr(g, "audit_object", None)
+    if obiekt_audytu is None:
+        return
+    opis: list[str] = []
+    for wpis in wpisy:
+        tekst = wpis["powod"] + (f" (kod {wpis['kod']})" if wpis.get("kod") else "")
+        if tekst not in opis:
+            opis.append(tekst)
+    obiekt_audytu.add_to_log({"action_detail": "directory_bind_reason: " + ", ".join(opis)},
+                             add_with_comma=True)
