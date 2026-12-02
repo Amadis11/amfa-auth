@@ -167,14 +167,23 @@ def zapomnij_powody_bindu(uzytkownik: str | None = None) -> None:
 def directory_bind_reply_keys(findings) -> dict:
     """Pola odpowiedzi z powodem maszynowym nieudanego bindu.
 
-    Zwraca ``directory_bind_reason`` oraz ``directory_bind_code`` (o ile katalog podał kod) dla
-    ostatniego rozpoznania. Bez rozpoznania nie dodaje nic — zwykła odmowa bez sygnału katalogu nie
-    dostaje domyślnego powodu.
+    Zwraca ``directory_bind_reason`` oraz ``directory_bind_code`` (o ile katalog podał kod).
+    Bez rozpoznania nie dodaje nic — zwykła odmowa bez sygnału katalogu nie dostaje domyślnego powodu.
+
+    Pierwszeństwo ma OSTATNI ROZPOZNANY STAN KONTY (np. ``password_change_required`` z kodu 773):
+    kontrola poświadczenia pyta katalog więcej niż raz w jednej prośbie (najpierw całym „hasło+OTP",
+    potem rozdzielonym hasłem dla tokenów), a stan rozpoznaje tylko próba całym hasłem. Późniejsze
+    „złe poświadczenia" (52e) z próby rozdzielonym hasłem nie mogą więc nadpisać stanu, który katalog
+    naprawdę orzekł — inaczej odpowiedź mówi „złe poświadczenia", gdy konto wymaga zmiany hasła,
+    a klient buduje powierzchnię z pola stanu (zgłoszenie #1824). Gdy stanu nie było, zostaje
+    ostatni powód (złe poświadczenia albo nieznany kod).
     """
     wpisy = [wpis for wpis in (findings or []) if wpis.get("powod")]
     if not wpisy:
         return {}
-    ostatni = wpisy[-1]
+    rozpoznane = [wpis for wpis in wpisy
+                  if wpis["powod"] not in (INVALID_CREDENTIALS, UNKNOWN_DIRECTORY_STATE)]
+    ostatni = (rozpoznane or wpisy)[-1]
     pola = {"directory_bind_reason": ostatni["powod"]}
     if ostatni.get("kod"):
         pola["directory_bind_code"] = ostatni["kod"]

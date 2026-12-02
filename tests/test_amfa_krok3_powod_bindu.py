@@ -219,6 +219,25 @@ def test_powod_bindu_w_odpowiedzi_i_rejestrze() -> None:
         assert directory_bind_reply_keys(powody_bindu_z_zadania()) == {
             "directory_bind_reason": "unknown_directory_state"}
 
+        # Rozpoznany stan konta (773 -> password_change_required) NIE moze zostac nadpisany
+        # pozniejszym "zlym poswiadczeniem" (52e) z TEJ SAMEJ prosby: kontrola poswiadczenia pyta
+        # katalog wiecej niz raz (calym haslem, potem rozdzielonym dla tokenow), a tylko proba calym
+        # haslem rozpoznaje stan. Inaczej konto z pwdLastSet=0 ma w odpowiedzi "zle poswiadczenia",
+        # choc katalog orzekl wymagana zmiane hasla (zgloszenie #1824).
+        zapomnij_powody_bindu("amfa-test")
+        zapamietaj_powod_bindu("invalid_credentials", "52e", "amfa-test")
+        zapamietaj_powod_bindu("password_change_required", "773", "amfa-test")
+        zapamietaj_powod_bindu("invalid_credentials", "52e", "amfa-test")
+        assert directory_bind_reply_keys(powody_bindu_z_zadania()) == {
+            "directory_bind_reason": "password_change_required",
+            "directory_bind_code": "773"}
+
+        # Bez rozpoznanego stanu nadal wygrywa ostatni powod (zachowanie jak dotad).
+        zapomnij_powody_bindu("amfa-test")
+        zapamietaj_powod_bindu("invalid_credentials", "52e", "amfa-test")
+        assert directory_bind_reply_keys(powody_bindu_z_zadania()) == {
+            "directory_bind_reason": "invalid_credentials", "directory_bind_code": "52e"}
+
         class Rejestr:
             def __init__(self):
                 self.wpisy = []
