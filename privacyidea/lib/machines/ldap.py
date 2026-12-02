@@ -287,7 +287,7 @@ class LdapMachineResolver(BaseMachineResolver):
         self.binddn = config.get("BINDDN")
         self.bindpw = config.get("BINDPW")
         self.timeout = int(config.get("TIMEOUT", 5))
-        self.sizelimit = int(config.get("SIZELIMIT", 500))
+        self.sizelimit = int(config.get("SIZELIMIT", 2500))
         self.hostname_attribute = config.get("HOSTNAMEATTRIBUTE")
         self.id_attribute = config.get("IDATTRIBUTE", "DN")
         self.ip_attribute = config.get("IPATTRIBUTE")
@@ -373,7 +373,7 @@ class LdapMachineResolver(BaseMachineResolver):
                         search_scope=ldap3.SUBTREE,
                         search_filter="(&" + params["SEARCHFILTER"] + ")",
                         attributes=attributes,
-                        size_limit=int(params.get("SIZELIMIT", 500)))
+                        size_limit=int(params.get("SIZELIMIT", 2500)))
             elapsed_time = conn.usage.elapsed_time.total_seconds()
             # Only count entries with the given uidtype
             count = len([x for x in conn.response if (x.get("type") == "searchResEntry" and
