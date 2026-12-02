@@ -595,11 +595,10 @@ class SQLResolverTestCase(MyTestCase):
         with mock.patch("logging.Logger.error") as mock_log:
             self.assertFalse(resolver.update_user(uid, {"username": "achmed2",
                                                  "password": "test9"}))
-            expected = "Error updating user attributes for user with uid 14: " \
-                       "Unsupported password hashtype 'UNKNOWN'. Use one of " \
-                       "dict_keys(['PHPASS', 'SHA', 'SSHA', 'SSHA256', 'SSHA512', " \
-                       "'OTRS', 'SHA256CRYPT', 'SHA512CRYPT', 'MD5CRYPT'])."
-            mock_log.assert_called_once_with(expected)
+            reason = ("Unsupported password hashtype 'UNKNOWN'. Use one of "
+                      "dict_keys(['PHPASS', 'SHA', 'SSHA', 'SSHA256', 'SSHA512', "
+                      "'OTRS', 'SHA256CRYPT', 'SHA512CRYPT', 'MD5CRYPT']).")
+            mock_log.assert_called_once_with("SQL user update failed for uid %s: %s", uid, reason)
 
         # set hash type to default
         parameters.pop("Password_Hash_Type")
