@@ -3,14 +3,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 from privacyidea.lib.policydecorators import auth_otppin, ACTIONVALUE, NO_FIRST_FACTOR_KEY
+from privacyidea.lib.resolvers.SQLIdResolver import IdResolver
 
 
 class LocalOptionalPasswordTest(unittest.TestCase):
     def check(self, realm="defrealm", resolver_name="amfa-local-users",
               resolver_type="sqlresolver", stored="!", pin="", token_type="totp",
-              whole=False, table="amfa_local_users", expected=False):
+              whole=False, table="amfa_local_users", exists=True, expected=False):
         user = Mock()
         user.realm = realm
+        user.exist.return_value = exists
         user.get_user_identifiers.return_value = ("123", resolver_type, resolver_name)
         user.check_password.return_value = None
         token = Mock()
@@ -21,6 +23,7 @@ class LocalOptionalPasswordTest(unittest.TestCase):
         resolver.table = table
         resolver.map = {"password": "password_hash"}
         resolver.get_user_info.return_value = {"password": stored}
+        resolver.amfa_password_is_unset.side_effect = lambda uid: IdResolver.amfa_password_is_unset(resolver, uid)
         with patch("privacyidea.lib.policydecorators.Match.user") as match, \
                 patch("privacyidea.lib.resolver.get_resolver_object", return_value=resolver):
             match.return_value.action_values.return_value = {ACTIONVALUE.USERSTORE: []}
@@ -44,6 +47,7 @@ class LocalOptionalPasswordTest(unittest.TestCase):
             {"resolver_type": "ldapresolver"},
             {"stored": "$6$valid-hash"},
             {"stored": ""},
+            {"exists": False},
             {"pin": "wrong"},
             {"token_type": "pw", "whole": True},
             {"token_type": "webauthn", "table": "other"},
