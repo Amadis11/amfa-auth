@@ -558,7 +558,9 @@ class User:
         password_hash = hashlib.sha3_512(password.encode("utf-8")).hexdigest()
 
         # Import lokalny: warstwa uzytkownika nie moze ciagnac resolwera LDAP przy starcie.
-        from privacyidea.lib.resolvers.LDAPIdResolver import DirectoryPasswordState, DirectoryUnavailable
+        from privacyidea.lib.resolvers.LDAPIdResolver import (DirectoryPasswordState,
+                                                              DirectoryBindRejected,
+                                                              DirectoryUnavailable)
 
         try:
             log.info(f"User {self.login} from realm {self.realm} tries to authenticate")
@@ -584,6 +586,12 @@ class User:
                     success = f"{self.login}@{self.realm}"
                     log.debug(f"Successfully authenticated user {self}.")
                     self._checked_passwords[password_hash] = True
+                    # Skuteczny bind katalogu unieważnia wcześniejszy powód odrzucenia z tego żądania
+                    # (np. próba całym „hasło+OTP" przed rozdzieleniem): ostatnie słowo katalogu
+                    # wygrywa, inaczej udane logowanie niosłoby powód nieudanego bindu (zgłoszenie #1824).
+                    from privacyidea.lib.amfa_stan_katalogu import zapomnij_powody_bindu
+
+                    zapomnij_powody_bindu(self.login)
                 else:
                     log.info(f"User {self} failed to authenticate.")
                     self._checked_passwords[password_hash] = False
@@ -599,10 +607,22 @@ class User:
             # konczyl sie odpowiedzia bledu serwera zamiast odmowy, a przerwany przeplyw pomijal
             # inkrementacje licznika nieudanych prob - czyli oslabial blokade konta. Jedno miejsce
             # konwersji na zwykla odmowe zamyka to dla wszystkich wolajacych `check_password`.
-            from privacyidea.lib.amfa_stan_katalogu import zapamietaj_stan_katalogu
+            from privacyidea.lib.amfa_stan_katalogu import (zapamietaj_stan_katalogu,
+                                                            zapamietaj_powod_bindu)
 
             zapamietaj_stan_katalogu(stan.state, self.login)
+            zapamietaj_powod_bindu(stan.state, stan.code, self.login)
             log.info(f"Katalog rozpoznal stan konta {stan.state!r} dla {self.login!r}.")
+            return None
+        except DirectoryBindRejected as odrzucony:
+            # Katalog odrzucil bind, ale nie rozpoznal stanu konta: zle poswiadczenia (52e), nieznany
+            # kod albo zmieniony format komunikatu. Powod maszynowy zapamietujemy na czas zadania ta
+            # sama droga, ktora jedzie stan konta, i konczymy zwykla odmowa - bez tego wszystkie
+            # przypadki wygladaly tak samo (zgloszenie #1824).
+            from privacyidea.lib.amfa_stan_katalogu import zapamietaj_powod_bindu
+
+            zapamietaj_powod_bindu(odrzucony.reason, odrzucony.code, self.login)
+            log.info(f"Katalog odrzucil bind dla {self.login!r}: powod {odrzucony.reason!r}.")
             return None
         except DirectoryUnavailable:
             # Katalog (LDAP/DC) jest nieosiagalny: nie udalo sie nawet nawiazac polaczenia. To nie jest

@@ -10,8 +10,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from privacyidea.lib import _
-from privacyidea.lib.amfa_stan_katalogu import (directory_reply_keys, record_directory_states,
-                                                stany_katalogu_z_zadania)
+from privacyidea.lib.amfa_stan_katalogu import (directory_bind_reply_keys, directory_reply_keys,
+                                                powody_bindu_z_zadania, record_bind_reasons,
+                                                record_directory_states, stany_katalogu_z_zadania)
 from privacyidea.lib.challengeresponsedecorators import (generic_challenge_response_reset_pin,
                                                          generic_challenge_response_resync,
                                                          pin_change_via_validate_follows, PIN_CHANGE_FOLLOWS_KEY)
@@ -206,11 +207,25 @@ def check_user_pass(user: User, passw: str, options: dict | None = None) -> tupl
     token_objects = get_tokens(user=user, tokentype=token_type)
     reply_dict = {}
     if not token_objects:
-        # The user has no tokens assigned
         res = False
-        reply_dict["message"] = _("The user has no tokens assigned")
-        reply_dict[AUTH_EVENT_TYPE_KEY] = (
-            AuthEventType.USER_UNKNOWN if not user or user.is_empty() else AuthEventType.NO_TOKEN)
+        # Katalog mogl odrzucic poswiadczenie (passthru/userstore), zanim okazalo sie, ze konto nie ma
+        # tokenow. Wtedy "The user has no tokens assigned" jest nieprawda - haslo bylo sprawdzone i
+        # odrzucone - wiec zachowujemy neutralna odmowe i niesiemy powod maszynowy (zgloszenie #1824).
+        powody_bindu = powody_bindu_z_zadania()
+        stany_katalogu = stany_katalogu_z_zadania()
+        if powody_bindu or stany_katalogu:
+            reply_dict["message"] = _("wrong otp pin")
+            reply_dict[AUTH_EVENT_TYPE_KEY] = AuthEventType.NO_TOKEN
+            if stany_katalogu:
+                record_directory_states(stany_katalogu)
+                reply_dict.update(directory_reply_keys(stany_katalogu))
+            if powody_bindu:
+                record_bind_reasons(powody_bindu)
+                reply_dict.update(directory_bind_reply_keys(powody_bindu))
+        else:
+            reply_dict["message"] = _("The user has no tokens assigned")
+            reply_dict[AUTH_EVENT_TYPE_KEY] = (
+                AuthEventType.USER_UNKNOWN if not user or user.is_empty() else AuthEventType.NO_TOKEN)
     else:
         token_object = token_objects[0]
         res, reply_dict = check_token_list(token_objects, passw,
@@ -987,6 +1002,14 @@ def check_token_list(token_object_list: list[TokenClass], passw: str, user: User
     if stany_katalogu:
         record_directory_states(stany_katalogu)
         reply_dict.update(directory_reply_keys(stany_katalogu))
+
+    # Powod nieudanego bindu katalogu (zle poswiadczenia 52e, nieznany kod, zmieniony format
+    # komunikatu): idzie do odpowiedzi i rejestru tylko przy nieudanej autoryzacji - udana proba
+    # wyczyscila go w `User.check_password` (zgloszenie #1824).
+    powody_bindu = powody_bindu_z_zadania()
+    if powody_bindu and not res:
+        record_bind_reasons(powody_bindu)
+        reply_dict.update(directory_bind_reply_keys(powody_bindu))
 
     # Reduce the per-token events collected during the walk to the single highest-precedence one for the
     # authentication log: no event means NO_USABLE_TOKEN if every owned token was unusable (revoked, disabled,

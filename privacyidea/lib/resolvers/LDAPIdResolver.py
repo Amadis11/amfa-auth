@@ -50,6 +50,7 @@ from ldap3.utils.conv import escape_bytes
 from passlib.hash import ldap_salted_sha1
 
 from privacyidea.lib import _
+from privacyidea.lib.amfa_stan_katalogu import INVALID_CREDENTIALS, UNKNOWN_DIRECTORY_STATE
 from privacyidea.lib.error import PrivacyIDEAError, ResolverError, ParameterError
 from privacyidea.lib.framework import get_app_local_store, get_app_config_value
 from privacyidea.lib.metrics import track_resolver_op
@@ -377,6 +378,22 @@ AD_KODY_STANU_HASLA = {
     "775": "account_locked",
 }
 
+# Sygnatury komunikatu Active Directory. Po nich rozpoznajemy, ze odpowiedz pochodzi z AD takze wtedy,
+# gdy znacznik "data <kod>" zniknal (zmieniony format komunikatu) - i tylko wtedy ruszamy z diagnostyka,
+# zeby katalogi inne niz AD nie zmienily zachowania (zgloszenie #1824).
+AD_SYGNATURY = ("data ", "acceptsecuritycontext", "dsid", "80090308", "ldaperr")
+
+
+class DirectoryPasswordFinding(NamedTuple):
+    """Rozpoznanie odpowiedzi katalogu na nieudany bind: powod maszynowy i surowy kod.
+
+    ``reason`` to nazwa stanu z mapy AD (``password_change_required``, ``account_locked``, ...),
+    ``invalid_credentials`` (kod 52e) albo ``unknown_directory_state``. ``code`` to surowy kod z
+    komunikatu katalogu, o ile byl (przy braku znacznika "data " - ``None``).
+    """
+    reason: str
+    code: str | None = None
+
 
 class DirectoryPasswordState(ResolverError):
     """Katalog rozpoznal stan konta lub hasla, ktory nie jest zwyklym bledem poswiadczen.
@@ -385,10 +402,28 @@ class DirectoryPasswordState(ResolverError):
     tak jak robi to system Windows.
     """
 
-    def __init__(self, state: str, message: str, result: dict = None):
+    def __init__(self, state: str, message: str, result: dict | None = None, code: str | None = None):
         super().__init__(message)
         self.state = state
         self.result = result or {}
+        self.code = code
+
+
+class DirectoryBindRejected(ResolverError):
+    """Katalog odrzucil bind, ale nie rozpoznal stanu konta wymagajacego dzialania.
+
+    Niesie maszynowy powod (``invalid_credentials`` albo ``unknown_directory_state``) oraz surowy kod
+    z komunikatu katalogu. To NIE jest stan konta: ``DirectoryPasswordState`` niesie stany, ktore
+    uzytkownik ma zobaczyc na ekranie zmiany hasla, a tu chodzi o rozroznienie zlego hasla (52e) od
+    nierozpoznanego kodu albo zmienionego formatu komunikatu (zgloszenie #1824). Bez tego wszystkie
+    przypadki konczyly sie zwyklym ``False`` i odpowiedz nie pozwalala rozstrzygnac, co zaszlo.
+    """
+
+    def __init__(self, reason: str, message: str, result: dict | None = None, code: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.result = result or {}
+        self.code = code
 
 
 class DirectoryUnavailable(ResolverError):
@@ -407,20 +442,37 @@ class DirectoryUnavailable(ResolverError):
         self.result = result or {}
 
 
-def stan_hasla_z_odpowiedzi_katalogu(result: dict):
-    """Zwraca nazwe stanu konta z odpowiedzi katalogu albo None.
+def stan_hasla_z_odpowiedzi_katalogu(result: dict) -> DirectoryPasswordFinding:
+    """Zwraca powod maszynowy z odpowiedzi katalogu na nieudany bind (zgloszenie #1824).
 
-    Active Directory podaje rozroznienie w komunikacie jako ``data <kod>``.
+    Active Directory podaje rozroznienie w komunikacie jako ``data <kod>``. Rozdzielamy trzy fakty,
+    ktore wczesniej mialy jedna odpowiedz ``None``:
+    * kod z mapy AD (np. 773) -> nazwa stanu,
+    * kod 52e -> ``invalid_credentials``,
+    * kod spoza mapy, brak znacznika ``data `` albo pusta odpowiedz -> ``unknown_directory_state``
+      z surowym kodem, o ile byl - nigdy cicho jako zle poswiadczenia.
     """
-    if not result:
-        return None
-    tekst = " ".join(str(result.get(k, "")) for k in ("message", "description", "result"))
+    tekst = " ".join(str((result or {}).get(k, "")) for k in ("message", "description", "result"))
     znacznik = "data "
     pozycja = tekst.lower().find(znacznik)
     if pozycja < 0:
-        return None
+        return DirectoryPasswordFinding(UNKNOWN_DIRECTORY_STATE, None)
     kod = tekst[pozycja + len(znacznik):].split()[0].rstrip(",;").lower()
-    return AD_KODY_STANU_HASLA.get(kod)
+    znany = AD_KODY_STANU_HASLA.get(kod)
+    if znany is None:
+        return DirectoryPasswordFinding(UNKNOWN_DIRECTORY_STATE, kod)
+    return DirectoryPasswordFinding(znany, kod)
+
+
+def _odpowiedz_active_directory(result: dict) -> bool:
+    """Czy odpowiedz katalogu pochodzi z Active Directory (niesie sygnature AD).
+
+    Poza znacznikiem ``data <kod>`` AD zostawia w komunikacie ``AcceptSecurityContext``/``DSID``/
+    ``80090308``. Po nich rozpoznajemy zmieniony format komunikatu bez zlaniania katalogow innych niz
+    AD (zgloszenie #1824): dla nich zachowanie zostaje bez zmian.
+    """
+    tekst = " ".join(str((result or {}).get(k, "")) for k in ("message", "description", "result")).lower()
+    return any(sygnatura in tekst for sygnatura in AD_SYGNATURY)
 
 
 class IdResolver(UserIdResolver):
@@ -546,13 +598,29 @@ class IdResolver(UserIdResolver):
                                                 auto_referrals=not self.noreferrals,
                                                 start_tls=self.start_tls)
             if not connection.bind():
-                # Stan konta z katalogu ma pierwszenstwo przed ogolnym bledem poswiadczen:
-                # bez tego informacja ginie i wszystkie przypadki wygladaja tak samo.
-                stan = stan_hasla_z_odpowiedzi_katalogu(connection.result)
-                if stan and stan != "invalid_credentials":
-                    log.info(f"Katalog rozpoznal stan konta {stan!r} dla {uid!r}.")
-                    raise DirectoryPasswordState(stan, f"Directory reported {stan}",
-                                                 connection.result)
+                # Powod odrzucenia bindu ma dojsc do wolajacego: inaczej zle haslo (52e), nieznany kod
+                # i zmieniony format komunikatu koncza sie zwyklym `False` i diagnostyka konczy sie na
+                # domysle (zgloszenie #1824).
+                rozpoznanie = stan_hasla_z_odpowiedzi_katalogu(connection.result)
+                if (rozpoznanie.reason in AD_KODY_STANU_HASLA.values()
+                        and rozpoznanie.reason != INVALID_CREDENTIALS):
+                    # Znany stan konta (haslo wygasle, wymagana zmiana, konto wylaczone/wygasle):
+                    # pierwszenstwo przed ogolnym bledem poswiadczen, inaczej informacja ginie.
+                    log.info(f"Katalog rozpoznal stan konta {rozpoznanie.reason!r} dla {uid!r}.")
+                    raise DirectoryPasswordState(rozpoznanie.reason,
+                                                 f"Directory reported {rozpoznanie.reason}",
+                                                 connection.result, code=rozpoznanie.code)
+                if rozpoznanie.code is not None or _odpowiedz_active_directory(connection.result):
+                    # Zle poswiadczenia (52e) albo nierozpoznany kod AD: powod maszynowy idzie ta sama
+                    # droga, ktora jedzie stan konta. W logu poziom WARNING i tylko kod katalogu,
+                    # bez tresci pola hasla.
+                    log.warning(f"Katalog odrzucil bind dla {uid!r}: powod {rozpoznanie.reason!r}, "
+                                f"kod katalogu {rozpoznanie.code!r}.")
+                    raise DirectoryBindRejected(rozpoznanie.reason,
+                                                f"Directory reported {rozpoznanie.reason}",
+                                                connection.result, code=rozpoznanie.code)
+                # Katalog nie podal werdyktu (brak kodu i brak sygnatury AD) - jak dotad zwykla odmowa,
+                # zeby katalogi inne niz AD nie zmienily zachowania.
                 raise ResolverError(f"Bind failed with: {connection.result.get('description')} "
                                     f"({connection.result.get('result')})")
             log.debug(f"LDAP bind operation took {connection.usage.elapsed_time}")
@@ -562,6 +630,11 @@ class IdResolver(UserIdResolver):
             # Stan konta rozpoznany przez katalog musi dojsc do wolajacego: bez tego ponizszy
             # `except Exception` zjada go jako zwykla pomylke poswiadczen (log 475 sasiadujacy z 484)
             # i cala informacja o wygaslym hasle albo wylaczonym koncie przepada (zgloszenie #222).
+            raise
+        except DirectoryBindRejected:
+            # Powod odrzucenia bindu (52e, nieznany kod, zmieniony format komunikatu) musi dojsc do
+            # wolajacego: bez tego ponizszy `except Exception` zjada go jako zwykla pomylke
+            # poswiadczen i diagnostyka konczy sie na `False` (zgloszenie #1824).
             raise
         except DirectoryUnavailable:
             # Katalog nieosiagalny ma wlasny typ i wlasna droge: to nie jest pomylka poswiadczen,
