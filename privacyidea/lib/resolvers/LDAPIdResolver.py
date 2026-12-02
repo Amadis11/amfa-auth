@@ -439,7 +439,7 @@ class IdResolver(UserIdResolver):
         self.object_classes = []
         self.dn_template = ""
         self.timeout = 5  # seconds!
-        self.sizelimit = 500
+        self.sizelimit = 5000
         self.loginname_attribute = [""]
         self.searchfilter = ""
         self.userinfo = {}
@@ -1354,7 +1354,7 @@ class IdResolver(UserIdResolver):
         self.bindpw = config.get("BINDPW")
         self.timeout = int(config.get("TIMEOUT", 5))
         self.cache_timeout = int(config.get("CACHE_TIMEOUT", 120))
-        self.sizelimit = int(config.get("SIZELIMIT", 500))
+        self.sizelimit = int(config.get("SIZELIMIT", 5000))
         self.loginname_attribute = [la.strip() for la in config.get("LOGINNAMEATTRIBUTE", "").split(",")]
         self.searchfilter = config.get("LDAPSEARCHFILTER")
         self.map = parse_config_yaml(config.get("USERINFO", "{}"))
@@ -1656,7 +1656,7 @@ class IdResolver(UserIdResolver):
         uidtype = param.get("UIDTYPE")
         timeout = int(param.get("TIMEOUT", 5))
         ldap_uri = param.get("LDAPURI")
-        size_limit = int(param.get("SIZELIMIT", 500))
+        size_limit = int(param.get("SIZELIMIT", 5000))
         serverpool_rounds = int(param.get("SERVERPOOL_ROUNDS") or SERVERPOOL_ROUNDS)
         serverpool_skip = int(param.get("SERVERPOOL_SKIP") or SERVERPOOL_SKIP)
         pool_strat = param.get("SERVERPOOL_STRATEGY") or SERVERPOOL_STRATEGY
