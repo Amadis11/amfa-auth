@@ -268,6 +268,13 @@ class IdResolver (UserIdResolver):
 
         return res
 
+    def amfa_password_is_unset(self, uid):
+        """Only the explicit disabled-password sentinel in the AMFA local table."""
+        return (uid is not None
+                and self.table == "amfa_local_users"
+                and self.map.get("password") == "password_hash"
+                and self.get_user_info(uid, attributes=["password"]).get("password") == "!")
+
     @track_resolver_op("get_user_info")
     def get_user_info(self, user_id: int or str, attributes: list[str] = None) -> dict:
         """
@@ -825,8 +832,12 @@ class IdResolver (UserIdResolver):
         # TODO: add try/except
         kwargs = self.prepare_attributes_for_db(attributes)
         log.info("Insert new SQL user")
-        r = self.session.execute(insert(self.TABLE).values(**kwargs))
-        self.session.commit()
+        try:
+            r = self.session.execute(insert(self.TABLE).values(**kwargs))
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise ResolverError("SQL user creation failed") from None
         # Return the UID of the new object
         primary_key_dict = r.inserted_primary_key._asdict()
         return primary_key_dict[self.map.get("userid")]
@@ -903,10 +914,9 @@ class IdResolver (UserIdResolver):
             success = result.rowcount > 0
             self.session.commit()
             log.info(f'Updated user attributes for user with uid {uid!s}')
-        except Exception as exx:
-            log.error(f'Error updating user attributes for user with uid {uid!s}: '
-                      f'{exx!s}')
-            log.debug('SQL user update failed')
+        except Exception:
+            self.session.rollback()
+            log.error('SQL user update failed for uid %s', uid)
 
         return success
 
