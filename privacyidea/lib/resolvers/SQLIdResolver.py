@@ -916,7 +916,7 @@ class IdResolver (UserIdResolver):
             log.info(f'Updated user attributes for user with uid {uid!s}')
         except Exception as exx:
             self.session.rollback()
-            log.error('SQL user update failed for uid %s: %s', uid, exx)
+            log.error('SQL user update failed for uid %s: %s', uid, str(exx))
 
         return success
 
