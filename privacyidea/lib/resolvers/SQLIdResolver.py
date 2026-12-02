@@ -824,7 +824,7 @@ class IdResolver (UserIdResolver):
         attributes = attributes or {}
         # TODO: add try/except
         kwargs = self.prepare_attributes_for_db(attributes)
-        log.info(f"Insert new user with attributes {kwargs!s}")
+        log.info("Insert new SQL user")
         r = self.session.execute(insert(self.TABLE).values(**kwargs))
         self.session.commit()
         # Return the UID of the new object
@@ -906,7 +906,7 @@ class IdResolver (UserIdResolver):
         except Exception as exx:
             log.error(f'Error updating user attributes for user with uid {uid!s}: '
                       f'{exx!s}')
-            log.debug(f'Error updating attributes {attributes!s}', exc_info=True)
+            log.debug('SQL user update failed')
 
         return success
 
