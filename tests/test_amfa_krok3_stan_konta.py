@@ -541,14 +541,19 @@ def test_stan_konta_nie_ucieka_jako_wyjatek() -> None:
     `DirectoryPasswordState` dziedziczy po `ResolverError`, a sciezki logowania lapia tylko
     `UserError`/`AuthError` - wyjatek wychodzil wiec jako odpowiedz bledu serwera, a przerwany
     przeplyw pomijal inkrementacje licznika nieudanych prob (czyli oslabial blokade konta).
-    Konwersja jest w jednym miejscu: `User.check_password` zapamietuje stan na czas zadania i zwraca
-    `None`, wiec kazdy wolajacy widzi zwykla odmowe.
+    Konwersja jest w jednym miejscu: `User.check_password` zapamietuje stan na czas zadania i konczy
+    zwykla odmowa - chyba ze stan DOWODZI hasla (`password_verified`: 773 wymagana zmiana, 532 haslo po
+    terminie). Wtedy haslo jest sprawdzone, wiec zadanie idzie dalej po drugi skladnik, a nie po probe
+    logowania z samym haslem (zgloszenie wlasciciela 2026-12-03).
     """
     uzytkownik = (KORZEN / "privacyidea" / "lib" / "user.py").read_text(encoding="utf-8")
     poczatek = uzytkownik.index("except DirectoryPasswordState as stan:")
     galez = uzytkownik[poczatek:].split("except DirectoryUnavailable")[0]
     assert "zapamietaj_stan_katalogu(stan.state, self.login)" in galez
-    assert "return None" in galez, "user.py nie konczy zwykla odmowa"
+    assert "if not password_verified(stan.state):" in galez, \
+        "stan, ktory nie dowodzi hasla, musi konczyc sie zwykla odmowa"
+    assert galez.index("if not password_verified(stan.state):") < galez.index("return None"), \
+        "odmowa musi stac PRZED sciezka hasla sprawdzonego"
     assert "raise" not in galez, "user.py przepuszcza stan konta jako wyjatek na sciezke logowania"
 
     # Jedno miejsce konwersji: poza resolverem (ktory podnosi wyjatek wewnatrz siebie, zeby nie zjadl go
@@ -566,6 +571,50 @@ def test_stan_konta_nie_ucieka_jako_wyjatek() -> None:
     dekoratory = (KORZEN / "privacyidea" / "lib" / "policydecorators.py").read_text(encoding="utf-8")
     assert "stany_katalogu_z_zadania()" in dekoratory
     assert "except DirectoryPasswordState" not in dekoratory
+
+
+def test_haslo_z_wymuszona_zmiana_jest_haslem_sprawdzonym() -> None:
+    """773/532 to POPRAWNE haslo: zadanie idzie dalej po drugi skladnik, a stan jedzie do odpowiedzi.
+
+    Zgloszenie wlasciciela 2026-12-03 (stacja 10.0.0.8, konto ``akusz``): krok 1 konczyl sie zwykla
+    odmowa, wiec dostawca poswiadczen sam rozstrzygal, czy oddac Windowsowi probe logowania z haslem
+    uzytkownika - i oddawal ja PRZED drugim skladnikiem, przez co LogonUI przepuszczal sesje bez kodu
+    (``ntsStatus 0x0``). Tymczasem katalog odmowil bindu nie dlatego, ze haslo jest zle, ale dlatego,
+    ze konto wymaga dzialania.
+    """
+    import sys
+    sys.path.insert(0, str(KORZEN))
+
+    from privacyidea.lib.amfa_stan_katalogu import (PASSWORD_VERIFIED_STATES,
+                                                    password_verified)
+
+    # Zbior jest zamkniety: tylko te dwa stany dowodza hasla. Konto zablokowane, wylaczone, wygasle
+    # i kazdy stan spoza mapy zostaja odmowa (inaczej produkt przepuszczalby konto, ktorego katalog
+    # nie potwierdzil).
+    assert PASSWORD_VERIFIED_STATES == frozenset({"password_change_required", "password_expired"})
+    assert password_verified("password_change_required") and password_verified("password_expired")
+    for odmowa in ("account_locked", "account_disabled", "account_expired", "directory_unavailable",
+                   "user_not_found", "unknown_directory_state"):
+        assert not password_verified(odmowa), odmowa
+
+    # Warstwa uzytkownika MUSI puscic haslo dalej: `check_password` oddaje wtedy sukces (ten sam
+    # ksztalt co po udanym bindzie), a nie zwykla odmowe. Bez tego krok 1 konczy sie odmowa i to
+    # dostawca poswiadczen rozstrzyga, czy odda Windowsowi probe logowania z samym haslem.
+    uzytkownik = (KORZEN / "privacyidea" / "lib" / "user.py").read_text(encoding="utf-8")
+    poczatek = uzytkownik.index("except DirectoryPasswordState as stan:")
+    galez = uzytkownik[poczatek:].split("except DirectoryUnavailable")[0]
+    assert "if not password_verified(stan.state):" in galez
+    _odcinek = galez[galez.index("password_verified(stan.state):"):galez.index("success = ")]
+    assert "return None" in _odcinek, "stan, ktory nie dowodzi hasla, musi konczyc sie zwykla odmowa"
+    assert "success = f\"{self.login}@{self.realm}\"" in galez, \
+        "haslo sprawdzone musi wracac ta sama droga co po udanym bindzie"
+    assert "self._checked_passwords[password_hash] = True" in galez, \
+        "haslo sprawdzone musi trafic do pamieci zadania, inaczej token sprawdza je drugi raz"
+
+    # Stan musi dojsc do odpowiedzi RAZEM z tym psztyczkiem: klient ma wiedziec, ze po drugim
+    # skladniku czeka zmiana hasla.
+    odpowiedz = (KORZEN / "privacyidea" / "lib" / "token" / "auth.py").read_text(encoding="utf-8")
+    assert "reply_dict.update(directory_reply_keys(stany_katalogu))" in odpowiedz
 
 
 if __name__ == "__main__":

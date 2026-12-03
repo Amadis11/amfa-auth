@@ -608,12 +608,25 @@ class User:
             # inkrementacje licznika nieudanych prob - czyli oslabial blokade konta. Jedno miejsce
             # konwersji na zwykla odmowe zamyka to dla wszystkich wolajacych `check_password`.
             from privacyidea.lib.amfa_stan_katalogu import (zapamietaj_stan_katalogu,
-                                                            zapamietaj_powod_bindu)
+                                                            zapamietaj_powod_bindu,
+                                                            password_verified)
 
             zapamietaj_stan_katalogu(stan.state, self.login)
             zapamietaj_powod_bindu(stan.state, stan.code, self.login)
             log.info(f"Katalog rozpoznal stan konta {stan.state!r} dla {self.login!r}.")
-            return None
+            if not password_verified(stan.state):
+                return None
+            # `password_change_required` (773) i `password_expired` (532) katalog zwraca DOPIERO po
+            # poprawnym hasle: odmowil nie z powodu hasla, ale dlatego, ze konto wymaga dzialania.
+            # Traktujemy wiec haslo jako sprawdzone i puszczamy zadanie dalej - do DRUGIEGO skladnika
+            # (kod), a flaga stanu jedzie w odpowiedzi (`directory_reply_keys`), zeby klient wiedzial,
+            # ze po drugim skladniku czeka zmiana hasla. Wczesniej kazdy z tych stanow konczyl sie
+            # zwykla odmowa, a dostawca poswiadczen rozstrzygal sam, czy oddac Windowsowi probe
+            # logowania z haslem uzytkownika - i oddawal ja PRZED drugim skladnikiem (sesja bez kodu,
+            # zmierzone 2026-12-03 na 10.0.0.8: `ntsStatus 0x0`).
+            success = f"{self.login}@{self.realm}"
+            self._checked_passwords[password_hash] = True
+            return success
         except DirectoryBindRejected as odrzucony:
             # Katalog odrzucil bind, ale nie rozpoznal stanu konta: zle poswiadczenia (52e), nieznany
             # kod albo zmieniony format komunikatu. Powod maszynowy zapamietujemy na czas zadania ta
