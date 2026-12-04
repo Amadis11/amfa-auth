@@ -48,6 +48,26 @@ REVEALED_STATES = frozenset({
     "directory_unavailable",
 })
 
+# Stany, ktore DOWODZA, ze haslo bylo poprawne: katalog odmowil bindu nie dlatego, ze haslo jest zle,
+# ale dlatego, ze konto wymaga dzialania (wymuszona zmiana hasla, haslo po terminie). AD zwraca 773/532
+# dopiero po POPRAWNYM hasle (mapa kodow: `tests/test_amfa_krok3_stan_konta.py`).
+#
+# Dlaczego trzymamy to osobno od REVEALED_STATES: te stany nie koncza juz zadania zwykla odmowa. Haslo
+# jest sprawdzone, wiec zadanie idzie dalej po drugi skladnik (kod), a flaga stanu jedzie w odpowiedzi.
+# Wczesniej kazdy z nich konczyl sie odmowa, a dostawca poswiadczen musial sam rozstrzygac, czy odda
+# Windowsowi probe logowania z haslem uzytkownika - i oddawal ja PRZED drugim skladnikiem. Zmierzone
+# 2026-12-03 na stacji 10.0.0.8: `ntsStatus 0x0`, czyli sesja bez kodu (zgloszenie wlasciciela).
+PASSWORD_VERIFIED_STATES = frozenset({
+    "password_change_required",
+    "password_expired",
+})
+
+
+def password_verified(state: str) -> bool:
+    """Czy rozpoznany stan katalogu dowodzi, ze haslo bylo poprawne?"""
+    return state in PASSWORD_VERIFIED_STATES
+
+
 # Powody maszynowe nieudanego bindu katalogu (zgloszenie #1824). Rozdzielaja trzy fakty, ktore
 # wczesniej mialy jedna odpowiedz: zle poswiadczenia (52e), rozpoznany stan konta (kody AD z mapy)
 # i kod spoza mapy albo zmieniony format komunikatu. Bez rozroznienia zmieniony format komunikatu
