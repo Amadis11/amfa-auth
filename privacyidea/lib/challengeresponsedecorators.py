@@ -42,6 +42,8 @@ from privacyidea.lib.challenge import consume_challenge, get_challenges
 from privacyidea.lib import _
 from privacyidea.lib.tokenclass import ClientMode, TokenClass
 from privacyidea.lib.autoresync import LOG_AUTORESYNC_KEY
+from privacyidea.lib.amfa_stan_katalogu import (record_token_states, stan_tokena_dla_powodu,
+                                                token_reply_keys)
 
 
 log = logging.getLogger(__name__)
@@ -88,6 +90,13 @@ def _failed_pin_change_reply(message: str, event_type: AuthEventType, reason: Au
     reply_dict = {"message": message, AUTH_EVENT_TYPE_KEY: event_type}
     if reason:
         reply_dict[AUTH_EVENT_REASON_KEY] = order_request_reasons([reason])
+        # Stan tokena, który wolno pokazać ekranowi logowania (przekroczona liczba prób). Powód zdarzenia
+        # jest tym samym faktem, więc bierzemy go właśnie stąd - inaczej powierzchnia musiałaby dopasowywać
+        # tekst komunikatu (patrz `lib/amfa_stan_katalogu`).
+        stan_tokena = stan_tokena_dla_powodu(reason)
+        if stan_tokena:
+            record_token_states([stan_tokena])
+            reply_dict.update(token_reply_keys([stan_tokena]))
     if token:
         serial = token.token.serial
         reply_dict["serial"] = serial

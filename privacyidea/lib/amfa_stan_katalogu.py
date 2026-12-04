@@ -205,3 +205,102 @@ def record_bind_reasons(findings) -> None:
             opis.append(tekst)
     obiekt_audytu.add_to_log({"action_detail": "directory_bind_reason: " + ", ".join(opis)},
                              add_with_comma=True)
+
+
+# ---------------------------------------------------------------------------
+# Stan tokena: fakt, ktory silnik nazywa w odpowiedzi (decyzja wlasciciela 2026-12-04).
+#
+# Uzytkownik, ktorego token ma przekroczony failcount, dostawal na ekranie logowania zwykle
+# „Uwierzytelnianie nie powiodlo sie" i powtarzal probe - a kazda kolejna proba tylko utrwalala
+# blokade. Fakt byl juz w odpowiedzi, ale wylacznie tekstem (`detail.message` = „Failcounter
+# exceeded"); dostawca poswiadczen nie buduje powierzchni z tekstu silnika, bo te komunikaty sa
+# gettextowe i zmieniaja sie z wydaniem (`tests/inwarianty/test_inwarianty_powierzchni.py`
+# w repozytorium dostawcy). `token_state` jest tym samym faktem podanym maszynowo - obok
+# `directory_password_state`, tym samym ksztaltem (lista nazw) i z ta sama zasada: do odpowiedzi
+# idzie tylko to, co wolno pokazac.
+#
+# Blokada konta w katalogu (`account_locked`) to INNY fakt i inny komunikat kafla - nie mylic.
+TOKEN_FAILCOUNT_EXCEEDED = "failcounter_exceeded"
+
+# Stany tokena, ktore wolno ujawnic. Przekroczony failcount jest jedynym: mowi uzytkownikowi, ze
+# kolejna proba nic nie da, i kieruje go do administratora. Fakt nie jest nowy (szedl juz do klienta
+# w `detail.message`), wiec ujawnienie nie zwieksza wiedzy klienta o koncie.
+REVEALED_TOKEN_STATES = frozenset({TOKEN_FAILCOUNT_EXCEEDED})
+
+KLUCZ_STANOW_TOKENA_W_ZADANIU = "amfa_stany_tokena"
+
+
+def zapamietaj_stan_tokena(stan: str) -> None:
+    """Dopisuje stan tokena rozpoznany w bieżącym żądaniu.
+
+    Poza żądaniem nie ma gdzie tego trzymać - wtedy nic nie robimy, żeby nie tworzyć stanu, który
+    nigdy nie zostanie odczytany.
+    """
+    if not stan or not has_request_context():
+        return
+    wpisy = getattr(g, KLUCZ_STANOW_TOKENA_W_ZADANIU, None)
+    if wpisy is None:
+        wpisy = []
+        setattr(g, KLUCZ_STANOW_TOKENA_W_ZADANIU, wpisy)
+    wpisy.append(stan)
+
+
+def stany_tokena_z_zadania() -> list[str]:
+    """Zwraca stany tokena rozpoznane w bieżącym żądaniu (bez powtórzeń, w kolejności rozpoznania)."""
+    if not has_request_context():
+        return []
+    stany: list[str] = []
+    for stan in getattr(g, KLUCZ_STANOW_TOKENA_W_ZADANIU, []) or []:
+        if stan and stan not in stany:
+            stany.append(stan)
+    return stany
+
+
+def states_to_reveal_token(states) -> list[str]:
+    """Stany tokena, które mogą trafić do odpowiedzi - część wspólna z `REVEALED_TOKEN_STATES`."""
+    return sorted({stan for stan in states if stan in REVEALED_TOKEN_STATES})
+
+
+def token_reply_keys(states) -> dict:
+    """Pola odpowiedzi o stanie tokena albo nic.
+
+    Ten sam kształt co `directory_reply_keys`: lista nazw pod kluczem `token_state`. Bez rozpoznanego
+    stanu nic nie dodajemy - zwykła odmowa nie dostaje domyślnego stanu.
+    """
+    do_ujawnienia = states_to_reveal_token(states)
+    if not do_ujawnienia:
+        return {}
+    return {"token_state": do_ujawnienia}
+
+
+def record_token_states(states) -> None:
+    """Zapisuje rozpoznane stany tokena do rejestru żądania (audyt ``/validate/check``).
+
+    Klasyfikacja ma zostać w rejestrze niezależnie od tego, czy ją ujawniamy - to ona tłumaczy,
+    dlaczego logowanie się nie powiodło.
+    """
+    stany = sorted({stan for stan in states if stan})
+    if not stany or not has_request_context():
+        return
+    obiekt_audytu = getattr(g, "audit_object", None)
+    if obiekt_audytu is None:
+        return
+    obiekt_audytu.add_to_log({"action_detail": "token_state: " + ", ".join(stany)},
+                             add_with_comma=True)
+
+
+# Powody zdarzenia, które mają nazwę stanu tokena pokazywaną użytkownikowi, oraz ta nazwa. Jedno
+# miejsce wiążące słownik rejestru (`AuthEventReason`) z nazwą stanu idącą do odpowiedzi - inaczej
+# odpowiedź i dziennik mogłyby się rozjechać. Ścieżka, która nie przechodzi przez `check_token_list`
+# (odpowiedź FIDO2 z `credential_id`, odpowiedzi zmiany PIN-u), bierze stan właśnie stąd.
+TOKEN_STATE_FOR_REASON = {
+    "TOKEN_FAILCOUNT_EXCEEDED": TOKEN_FAILCOUNT_EXCEEDED,
+}
+
+
+def stan_tokena_dla_powodu(reason) -> str | None:
+    """Nazwa stanu tokena dla powodu zdarzenia albo ``None``, gdy powód nie ma stanu do pokazania."""
+    if reason is None:
+        return None
+    nazwa = TOKEN_STATE_FOR_REASON.get(str(reason))
+    return nazwa if nazwa in REVEALED_TOKEN_STATES else None
