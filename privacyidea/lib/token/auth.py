@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING
 from privacyidea.lib import _
 from privacyidea.lib.amfa_stan_katalogu import (directory_bind_reply_keys, directory_reply_keys,
                                                 powody_bindu_z_zadania, record_bind_reasons,
-                                                record_directory_states, stany_katalogu_z_zadania)
+                                                record_directory_states, record_token_states,
+                                                stany_katalogu_z_zadania, stany_tokena_z_zadania,
+                                                TOKEN_FAILCOUNT_EXCEEDED, token_reply_keys,
+                                                zapamietaj_stan_tokena)
 from privacyidea.lib.challengeresponsedecorators import (generic_challenge_response_reset_pin,
                                                          generic_challenge_response_resync,
                                                          pin_change_via_validate_follows, PIN_CHANGE_FOLLOWS_KEY)
@@ -1050,6 +1053,17 @@ def check_token_list(token_object_list: list[TokenClass], passw: str, user: User
         if ordered_reasons:
             reply_dict[AUTH_EVENT_REASON_KEY] = ordered_reasons
         reply_dict[AUTH_EVENT_REASON_DETAIL_KEY] = build_reason_detail(reasons=token_reasons)
+
+    # Przekroczony failcount tokena idzie do odpowiedzi jako `token_state` (patrz lib/amfa_stan_katalogu):
+    # ekran logowania musi odroznic "zablokowana liczba prob" od zwyklej odmowy, bo inaczej uzytkownik
+    # powtarza probe i blokada sie utrwala. Stan bierzemy z tych samych powodow, ktore opisuja zdarzenie
+    # w rejestrze - bez wlasnego rozpoznania, zeby odpowiedz i dziennik nie mogly sie rozjechac.
+    if not res and str(AuthEventReason.TOKEN_FAILCOUNT_EXCEEDED) in deciding_reasons:
+        zapamietaj_stan_tokena(TOKEN_FAILCOUNT_EXCEEDED)
+    stany_tokena = stany_tokena_z_zadania()
+    if stany_tokena and not res:
+        record_token_states(stany_tokena)
+        reply_dict.update(token_reply_keys(stany_tokena))
 
     # Which tokens the failure was made against, for the log row's serial column: the tokens that produced the winning
     # event, which for a wrong first factor is every usable token the credential was checked against and whose

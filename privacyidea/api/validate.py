@@ -167,6 +167,7 @@ from ..lib.conditional_access.authentication_event_types import (AuthEventType, 
                                                                 AUTH_EVENT_SERIALS_KEY, build_reason_detail,
                                                                 LOG_TRANSACTION_ID_KEY)
 from ..lib.autoresync import LOG_AUTORESYNC_KEY
+from ..lib.amfa_stan_katalogu import record_token_states, stan_tokena_dla_powodu, token_reply_keys
 from ..lib.conditional_access.request_context import (continue_attempt, confirm_attempt,
                                                       confirm_attempt_for_serials, get_ca_context)
 from ..lib.decorators import (check_user_serial_or_cred_id_in_request)
@@ -1024,6 +1025,14 @@ def _handle_fido2_auth(context: dict, credential_id: str):
             log.debug(f"Authentication attempted with unusable token {token.get_serial()}: "
                       f"{token_state.message}")
             context["details"]["message"] = token_state.message
+            # Ta ścieżka (odpowiedź FIDO2 z `credential_id`) nigdy nie dochodzi do `check_token_list`,
+            # więc stan, który ma zobaczyć ekran logowania, bierzemy z powodu zdarzenia - i tylko taki,
+            # który wolno pokazać (`lib/amfa_stan_katalogu`). Inaczej zablokowana liczba prób na kluczu
+            # zostawała zwykłą odmową, a użytkownik powtarzał próbę i utrwalał blokadę.
+            stan_tokena = stan_tokena_dla_powodu(token_state.reason)
+            if stan_tokena:
+                record_token_states([stan_tokena])
+                context["details"].update(token_reply_keys([stan_tokena]))
             # Explicit audit for the unusable token
             g.audit_object.log({
                 "info": log_used_user(user, token_state.message),
