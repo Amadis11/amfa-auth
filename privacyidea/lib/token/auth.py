@@ -329,7 +329,7 @@ def create_challenges_from_tokens(token_list: list[TokenClass], reply_dict: dict
 
 
 def _is_amfa_access(token: TokenClass) -> bool:
-    return token.get_tokentype() == "registration" and token.get_serial().startswith("AMFAA-")
+    return token.type == "registration" and token.get_serial().startswith("AMFAA-")
 
 
 def weigh_token_type(token_obj: TokenClass) -> int:
