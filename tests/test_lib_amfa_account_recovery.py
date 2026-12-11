@@ -83,12 +83,13 @@ class AccountRecoveryTests(MyTestCase):
         token.reset()
         self.assertEqual(token.check_otp(code), -1)
 
-
     def numeric_token(self, kind, key, *, digits=6, pin="mixed-pin"):
         serial = "mixed-" + uuid4().hex
         token = init_token({"type": kind, "serial": serial, "otpkey": key,
                             "otplen": digits, "pin": pin})
         self.serials.append(serial)
+        token.set_maxfail(10)
+        token.save()
         return token
 
     def begin_mixed_challenge(self, tokens):
@@ -150,6 +151,31 @@ class AccountRecoveryTests(MyTestCase):
         self.assertTrue(check_token_list(tokens, regular.get_otp()[2], options=options)[0])
         access.reset()
         self.assertEqual(access.check_otp(code), -1)
+
+
+    def test_mixed_failures_preserve_native_counters_and_recovery_success_does_not_charge_others(self):
+        normal = [
+            self.numeric_token("totp", "11" * 20),
+            self.numeric_token("totp", "22" * 20),
+            self.numeric_token("hotp", "33" * 20),
+            self.numeric_token("paper", "44" * 20),
+        ]
+        access, code = self.access_token(pin="mixed-pin")
+        tokens = [*normal, access]
+        accepted, reply = check_token_list(tokens, "mixed-pin")
+        self.assertFalse(accepted)
+        options = {"transaction_id": reply["transaction_id"]}
+        before = [t.token.count for t in normal]
+        wrong = "0" * 8 if code != "0" * 8 else "1" * 8
+        for expected in (1, 2):
+            self.assertFalse(check_token_list(tokens, wrong, options=options)[0])
+            self.assertEqual([t.token.failcount for t in tokens], [expected] * 5)
+            self.assertEqual([t.token.count for t in normal], before)
+        access_serial = access.get_serial()
+        self.assertTrue(check_token_list(tokens, code, options=options)[0])
+        self.assertIsNone(get_one_token(serial=access_serial, silent_fail=True))
+        self.assertEqual([t.token.failcount for t in normal], [2] * 4)
+        self.assertEqual([t.token.count for t in normal], before)
 
     def test_collision_prefers_existing_otp_in_both_flows(self):
         for challenge in (False, True):
