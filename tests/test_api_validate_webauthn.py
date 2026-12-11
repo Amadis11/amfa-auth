@@ -222,12 +222,18 @@ class WebAuthn(MyApiTestCase):
 
         set_policy("wan1", scope=SCOPE.ENROLL, action="webauthn_relying_party_id=fritz.box")
         set_policy("wan2", scope=SCOPE.ENROLL, action="webauthn_relying_party_name=fritz.box")
-        set_policy("challenge_response", scope=SCOPE.AUTH, action=f"{PolicyAction.CHALLENGERESPONSE}=totp hotp")
+        set_policy("challenge_response", scope=SCOPE.AUTH, action=f"{PolicyAction.CHALLENGERESPONSE}=totp hotp paper")
 
         pin = "12"
         user = User("hans", self.realm1)
         hotp = init_token({"type": "hotp", "pin": pin, "genkey": "1"}, user=user)
         totp = init_token({"type": "totp", "pin": pin, "genkey": "1"}, user=user)
+        access_serial = "AMFAA-" + uuid.uuid4().hex
+        access = init_token({"type": "registration", "serial": access_serial, "pin": pin,
+                             "registration.length": 8, "registration.contents": "[0123456789]"}, user=user)
+        access.set_failcount(1)
+        access.set_validity_period_end((datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        access.save()
         headers = {"authorization": self.at,
                    "Host": "pi.fritz.box:5000",
                    "Origin": "https://pi.fritz.box:5000"}
@@ -286,7 +292,7 @@ class WebAuthn(MyApiTestCase):
             res = self.app.full_dispatch_request()
             self.assertEqual(200, res.status_code, res)
 
-        # Trigger all 3 token
+        # Trigger all four tokens, including the access code via the paper policy.
         with self.app.test_request_context('/validate/check',
                                            method='POST',
                                            data={"user": "hans", "pass": pin},
@@ -298,7 +304,8 @@ class WebAuthn(MyApiTestCase):
             j = res.json
             detail = j.get("detail")
             multichallenge = detail.get("multi_challenge")
-            self.assertEqual(3, len(multichallenge))
+            self.assertEqual(4, len(multichallenge))
+            self.assertIn(access_serial, {c['serial'] for c in multichallenge})
             transaction_id = detail.get("transaction_id")
             self.assertEqual("CHALLENGE", j.get("result").get("authentication"))
 
@@ -336,6 +343,9 @@ class WebAuthn(MyApiTestCase):
             self.assertTrue(j.get("result").get("value"))
             self.assertEqual("ACCEPT", j.get("result").get("authentication"))
 
+        self.assertEqual(get_one_token(serial=access_serial).token.failcount, 1)
+        self.assertEqual(get_one_token(serial=access_serial).token.count, 0)
+        remove_token(access_serial)
         delete_policy("challenge_response")
         remove_token(hotp.get_serial())
         remove_token(totp.get_serial())
