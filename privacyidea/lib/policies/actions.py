@@ -113,6 +113,7 @@ class PolicyAction:
     TOKENWIZARD = "tokenwizard"
     TOKENWIZARD2ND = "tokenwizard_2nd_token"
     TOKENROLLOVER = "token_rollover"
+    ACCOUNT_RECOVERY = "amfa_account_recovery"
     TRIGGERCHALLENGE = "triggerchallenge"
     UNASSIGN = "unassign"
     USERLIST = "userlist"
