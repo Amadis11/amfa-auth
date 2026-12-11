@@ -42,7 +42,7 @@ from privacyidea.lib.policydecorators import (libpolicy,
                                               auth_user_passthru,
                                               auth_user_timelimit,
                                               auth_lastauth,
-                                              auth_cache,
+                                              auth_cache, AUTH_CACHE_EXCLUDE,
                                               reset_all_user_tokens, force_challenge_response)
 from privacyidea.lib.tokenclass import AuthenticationMode, TokenClass
 from privacyidea.lib.user import User
@@ -797,6 +797,9 @@ def check_token_list(token_object_list: list[TokenClass], passw: str, user: User
                     reply_dict["type"] = "undetermined"
                 # Count the authentication and reset the failcounter of valid token
                 record_successful_authentication(token_obj, count_authentication=not pin_change_follows)
+                # One-time access credentials must not become reusable through auth_cache.
+                if token_obj.get_tokentype() == 'registration' and token_obj.get_serial().startswith('AMFAA-'):
+                    reply_dict[AUTH_CACHE_EXCLUDE] = True
                 # Run the token post method. e.g. registration token deletes itself.
                 token_obj.post_success()
         if len(valid_token_list) == 1:
