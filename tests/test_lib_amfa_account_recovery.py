@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from privacyidea.lib import amfa_account_recovery as recovery
-from privacyidea.lib.token import check_otp, get_one_token
+from privacyidea.lib.token import check_otp, get_one_token, init_token
 from privacyidea.models import Token, db
 from .base import MyTestCase
 
@@ -43,6 +43,36 @@ class AccountRecoveryTests(MyTestCase):
     def verify(self, material, code):
         with patch.object(recovery, "_identity", return_value=(None, self.identity, self.address)):
             return recovery.verify(*self.target, material["serial"], material["transaction"], code)
+
+    def access_token(self, attempts=3):
+        from datetime import datetime, timedelta, timezone
+        from uuid import uuid4
+
+        serial = "AMFAA-" + uuid4().hex
+        token = init_token({"type": "registration", "serial": serial,
+                            "registration.length": 8, "registration.contents": "n"})
+        self.serials.append(serial)
+        token.token.maxfail = attempts
+        token.set_validity_period_end((datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        db.session.commit()
+        return token, token.get_init_detail()["registrationcode"]
+
+    def test_access_code_is_consumed_once_even_before_post_success(self):
+        token, code = self.access_token()
+        self.assertEqual(token.check_otp(code), 0)
+        self.assertEqual(get_one_token(serial=token.get_serial()).check_otp(code), -1)
+
+    def test_access_code_is_permanently_invalidated_on_last_failed_attempt(self):
+        token, code = self.access_token(attempts=2)
+        wrong = "0" * 8 if code != "0" * 8 else "1" * 8
+        self.assertEqual(token.check_otp(wrong), -1)
+        token.inc_failcount()
+        self.assertEqual(token.token.failcount, 1)
+        self.assertEqual(token.check_otp(wrong), -1)
+        token.inc_failcount()
+        self.assertEqual(token.token.failcount, 2)
+        token.reset()
+        self.assertEqual(token.check_otp(code), -1)
 
     def test_native_code_is_disabled_unassigned_and_not_normal_otp(self):
         material = self.issue()
