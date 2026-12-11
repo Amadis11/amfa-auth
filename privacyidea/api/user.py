@@ -51,6 +51,7 @@ custom-attribute write/delete endpoints are gated by the
 invoked by users on themselves as well as by admins on other users.
 """
 import logging
+import os
 
 from flask import g, Blueprint, request
 
@@ -70,10 +71,51 @@ from privacyidea.lib.user import (get_user_list, count_users, create_user, User,
 from privacyidea.lib.usersetting import (SettingsSubject, delete_user_settings, get_user_settings,
                                          set_user_settings)
 from privacyidea.lib.utils import is_true
+from privacyidea.lib import amfa_account_recovery as account_recovery
+from privacyidea.lib.config import get_from_config
 
 log = logging.getLogger(__name__)
 
 user_blueprint = Blueprint('user_blueprint', __name__)
+
+@user_blueprint.route('/account-recovery/<operation>', methods=['POST'])
+@admin_required
+@prepolicy(check_base_action, request, PolicyAction.ACCOUNT_RECOVERY)
+def amfa_account_recovery_api(operation):
+    """Private service API; no general login token or code is returned.
+
+    An explicit installation-level service identity is required in addition
+    to the admin JWT and dedicated policy. Disabled by default.
+    """
+    admin = g.logged_in_user
+    principal = admin.get("username", "")
+    if admin.get("realm"):
+        principal += "@" + admin["realm"]
+    configured = os.environ.get("AMFA_ACCOUNT_RECOVERY_ADMIN")
+    if not configured or principal != configured:
+        raise PolicyError("Recovery service not authorized")
+    data = request.all_data
+    login, realm = data.get("user"), data.get("realm")
+    resolver, uid = data.get("resolver"), data.get("user_id")
+    try:
+        if operation == "status":
+            return send_result(bool(get_from_config("email.identifier")))
+        if operation == "identity":
+            value = account_recovery.password_identity(login, realm, data.get("password"))
+        elif operation == "read":
+            value = account_recovery.read_identity(login, realm, resolver, uid)
+        elif operation == "issue":
+            value = account_recovery.issue(login, realm, resolver, uid,
+                                           data.get("digits"), data.get("ttl"), data.get("attempts"))
+        elif operation == "verify":
+            value = account_recovery.verify(login, realm, resolver, uid, data.get("serial"),
+                                             data.get("transaction_id"), data.get("otp"))
+        else:
+            raise PolicyError("Unknown recovery operation")
+    except account_recovery.RecoveryRefused:
+        return send_result(False)
+    return send_result(value)
+
 
 
 @user_blueprint.route('/', methods=['GET'])
