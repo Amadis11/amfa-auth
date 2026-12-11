@@ -162,7 +162,15 @@ def challenge_response_allowed(func):
                                    .action_values(unique=False, write_to_audit_log=False))
             log.debug(f"Found these allowed token types: {list(allowed_token_types)}")
             allowed_token_types = {k.lower(): v for k, v in allowed_token_types.items()}
-            token_type = token_type.get_tokentype().lower()
+            token_instance = token_type
+            token_type = token_instance.get_tokentype().lower()
+            # AMFA one-time access codes use native registration tokens but
+            # participate in the existing emergency-code challenge policy.
+            # No other registration token inherits this compatibility.
+            if (token_type == "registration" and token_instance.get_serial().startswith("AMFAA-")
+                    and token_type not in allowed_token_types and "paper" in allowed_token_types
+                    and "paper" not in options.get(PolicyAction.DISABLED_TOKEN_TYPES, ())):
+                token_type = "paper"
             challenge_response = False
             if token_type in allowed_token_types:
                 # This token is allowed to do challenge-response
@@ -519,7 +527,9 @@ def _amfa_local_token_without_password(user, token, pin):
     """Allow an empty token PIN only for an explicitly passwordless local account."""
     if (pin != "" or user.realm != "defrealm"
             or getattr(token, "pin_is_whole_credential", False)
-            or token.get_tokentype().lower() not in {"webauthn", "totp", "hotp", "paper"}
+            or (token.get_tokentype().lower() not in {"webauthn", "totp", "hotp", "paper"}
+                and not (token.get_tokentype().lower() == "registration"
+                         and token.get_serial().startswith("AMFAA-")))
             or not user.exist()):
         return False
     uid, resolver_type, resolver_name = user.get_user_identifiers()
