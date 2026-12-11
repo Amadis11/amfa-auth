@@ -347,6 +347,12 @@ class PasskeyAPITest(PasskeyAPITestBase):
 
     def test_02_authenticate_no_uv(self):
         serial = self._enroll_static_passkey()
+        access_serial = "AMFAA-" + os.urandom(16).hex()
+        access = init_token({"type": "registration", "serial": access_serial,
+                             "registration.length": 8, "registration.contents": "[0123456789]"}, user=self.user)
+        access.set_failcount(1)
+        access.set_validity_period_end((datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        access.save()
         passkey_challenge = self._trigger_passkey_challenge(self.authentication_challenge_no_uv)
         self.assertIn("user_verification", passkey_challenge)
         # By default, user_verification is preferred
@@ -369,6 +375,9 @@ class PasskeyAPITest(PasskeyAPITestBase):
                                         transaction_id=transaction_id, endpoint='/validate/initialize')
         assert_authentication_log_entry(auth_log_entries[AuthEventType.LOGIN_SUCCESS], user=self.user, serials={serial},
                                         transaction_id=transaction_id, endpoint='/validate/check')
+        self.assertEqual(get_one_token(serial=access_serial).token.failcount, 1)
+        self.assertEqual(get_one_token(serial=access_serial).token.count, 0)
+        remove_token(access_serial)
         remove_token(serial)
 
     def test_03_authenticate_wrong_uv(self):
@@ -376,6 +385,12 @@ class PasskeyAPITest(PasskeyAPITestBase):
         Wrong UV meaning user verification is required but the authenticator data does not contain the UV flag
         """
         serial = self._enroll_static_passkey()
+        access_serial = "AMFAA-" + os.urandom(16).hex()
+        access = init_token({"type": "registration", "serial": access_serial,
+                             "registration.length": 8, "registration.contents": "[0123456789]"}, user=self.user)
+        access.set_failcount(1)
+        access.set_validity_period_end((datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        access.save()
         self.set_policy_with_cleanup("user_verification", scope=SCOPE.AUTH,
                                      action=f"{FIDO2PolicyAction.USER_VERIFICATION_REQUIREMENT}=required")
         passkey_challenge = self._trigger_passkey_challenge(self.authentication_challenge_no_uv)
@@ -406,6 +421,9 @@ class PasskeyAPITest(PasskeyAPITestBase):
                                         serials={serial}, transaction_id=transaction_id, endpoint='/validate/check',
                                         reason=AuthEventReason.CHALLENGE_WRONG_RESPONSE,
                                         reasons={serial: AuthEventReason.CHALLENGE_WRONG_RESPONSE})
+        self.assertEqual(get_one_token(serial=access_serial).token.failcount, 1)
+        self.assertEqual(get_one_token(serial=access_serial).token.count, 0)
+        remove_token(access_serial)
         remove_token(serial)
 
     def test_04_authenticate_with_uv(self):
