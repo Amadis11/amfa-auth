@@ -81,7 +81,7 @@ user_blueprint = Blueprint('user_blueprint', __name__)
 @admin_required
 @prepolicy(check_base_action, request, PolicyAction.ACCOUNT_RECOVERY)
 def amfa_account_recovery_api(operation):
-    """Private service API; no general login token or code is returned.
+    """Private service API; only administrative access-code issuance returns a code.
 
     Requires an explicit dedicated admin policy in addition to the admin JWT.
     """
@@ -92,7 +92,7 @@ def amfa_account_recovery_api(operation):
     # Match.any is opt-in, unlike allowed() when the admin scope is empty.
     if not Match.generic(g, scope=SCOPE.ADMIN, action=PolicyAction.ACCOUNT_RECOVERY,
                          adminuser=admin.get("username"), adminrealm=admin.get("realm"),
-                         realm=realm, resolver=resolver).any():
+                         realm=realm, resolver=resolver, user=login).any():
         raise PolicyError("Recovery service not authorized")
     try:
         if operation == "status":
