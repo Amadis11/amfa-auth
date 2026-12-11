@@ -107,6 +107,10 @@ def amfa_account_recovery_api(operation):
         elif operation == "issue":
             value = account_recovery.issue(login, realm, resolver, uid,
                                            data.get("digits"), data.get("ttl"), data.get("attempts"))
+        elif operation == "factors":
+            value = account_recovery.factors(login, realm, resolver, uid)
+        elif operation == "retire":
+            value = account_recovery.retire(login, realm, resolver, uid, data.get("replacement"), data.get("serials"))
         elif operation == "verify":
             value = account_recovery.verify(login, realm, resolver, uid, data.get("serial"),
                                              data.get("transaction_id"), data.get("otp"))
