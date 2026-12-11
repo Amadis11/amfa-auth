@@ -328,6 +328,10 @@ def create_challenges_from_tokens(token_list: list[TokenClass], reply_dict: dict
     return unchallenged
 
 
+def _is_amfa_access(token: TokenClass) -> bool:
+    return token.get_tokentype() == "registration" and token.get_serial().startswith("AMFAA-")
+
+
 def weigh_token_type(token_obj: TokenClass) -> int:
     """
     This method returns a weight of a token type, which is used
@@ -339,6 +343,10 @@ def weigh_token_type(token_obj: TokenClass) -> int:
     :return: weight of the tokentype
     :rtype: int
     """
+    if _is_amfa_access(token_obj):
+        # Prefer established factors even when their numeric code happens to
+        # equal the one-time access code. Keep push last as before.
+        return 999
     if token_obj.type.upper() == "PUSH":
         return 1000
     else:
@@ -649,6 +657,12 @@ def check_token_list(token_object_list: list[TokenClass], passw: str, user: User
     token_object_list = keep_tokens_usable_for_request(token_object_list, options, token_reasons)
 
     for token_object in sorted(token_object_list, key=weigh_token_type):
+        if _is_amfa_access(token_object):
+            # A token object can be reused by library callers. Never carry
+            # an uncharged wrong OTP candidate into a later request.
+            token_object.auth_details.pop("amfa_access_wrong_otp", None)
+            if valid_token_list:
+                continue
         if log.isEnabledFor(logging.DEBUG):
             # Avoid a SQL query triggered by ``token_object.user`` in case the log level is not DEBUG
             log.debug(f"Found user with loginId {token_object.user}: {token_object.get_serial()}")
@@ -798,7 +812,7 @@ def check_token_list(token_object_list: list[TokenClass], passw: str, user: User
                 # Count the authentication and reset the failcounter of valid token
                 record_successful_authentication(token_obj, count_authentication=not pin_change_follows)
                 # One-time access credentials must not become reusable through auth_cache.
-                if token_obj.get_tokentype() == 'registration' and token_obj.get_serial().startswith('AMFAA-'):
+                if _is_amfa_access(token_obj):
                     reply_dict[AUTH_CACHE_EXCLUDE] = True
                 # Run the token post method. e.g. registration token deletes itself.
                 token_obj.post_success()
