@@ -299,6 +299,7 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
         if delivery == "email":
             # Inactive until the control plane confirms SMTP accepted the message.
             token.write_tokeninfo(MARKER + "_pending_email", sha256(address.encode("utf-8")).hexdigest())
+            token.write_tokeninfo(MARKER + "_pending_email_expires", expires.isoformat())
         else:
             row.active = True
         db.session.commit()
@@ -337,7 +338,14 @@ def activate_access(login, realm, resolver, user_id, serial):
     if not isinstance(marker, str) or not hmac.compare_digest(marker, sha256(address.encode("utf-8")).hexdigest()):
         db.session.rollback()
         return False
-    # Validity is set at issuance; the normal token verifier also enforces it.
+    try:
+        expires = datetime.fromisoformat(token.get_tokeninfo(MARKER + "_pending_email_expires", ""))
+        expired = datetime.now(timezone.utc) >= expires
+    except (ValueError, TypeError):
+        expired = True
+    if expired or row.failcount >= row.maxfail or row.count != 0:
+        db.session.rollback()
+        return False
     row.active = True
     db.session.commit()
     return True
