@@ -134,7 +134,7 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
         token.set_validity_period_end(expires.isoformat())
         db.session.commit()
         code = to_unicode(row.get_otpkey().getKey())
-        if not re.fullmatch(r"[0-9]{%d}" % digits, code):
+        if len(code) != digits or not re.fullmatch(r"[0-9]+", code):
             _refuse()
         # Explicit body: no serial, transaction ID, address or recovery URL
         # taken from the request. The SMTP helper redacts its subject/body.
