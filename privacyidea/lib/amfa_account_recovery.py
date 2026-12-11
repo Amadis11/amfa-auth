@@ -36,7 +36,7 @@ def _refuse():
     raise RecoveryRefused("Recovery refused")
 
 
-def _identity(login, realm, *, require_email=True):
+def _identity(login, realm, *, require_email=True, require_enabled=True):
     if not isinstance(login, str) or not isinstance(realm, str):
         _refuse()
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", login) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", realm):
@@ -56,7 +56,7 @@ def _identity(login, realm, *, require_email=True):
     if not isinstance(raw, dict):
         _refuse()
     control = raw.get("accountControl")
-    if resolver_type == "ldapresolver" and (type(control) is not int or control & (0x0002 | 0x0010 | 0x00800000)):
+    if require_enabled and resolver_type == "ldapresolver" and (type(control) is not int or control & (0x0002 | 0x0010 | 0x00800000)):
         _refuse()
     address = raw.get("email")
     if isinstance(address, list):
@@ -207,7 +207,7 @@ FACTOR_TYPES = frozenset({"webauthn", "passkey", "totp", "hotp", "paper", "email
 
 
 def factors(login, realm, resolver, user_id):
-    user, identity, _address = _identity(login, realm, require_email=False)
+    user, identity, _address = _identity(login, realm, require_email=False, require_enabled=False)
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
     return [{"serial": token.get_serial(), "type": token.get_tokentype(),
@@ -327,7 +327,7 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
 
 
 def admin_reset(login, realm, resolver, user_id, serials):
-    user, identity, _address = _identity(login, realm, require_email=False)
+    user, identity, _address = _identity(login, realm, require_email=False, require_enabled=False)
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
     if (not isinstance(serials, list) or not 1 <= len(serials) <= 100
