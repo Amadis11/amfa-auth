@@ -50,12 +50,14 @@ class AccountRecoveryTests(MyTestCase):
 
         serial = "AMFAA-" + uuid4().hex
         token = init_token({"type": "registration", "serial": serial,
-                            "registration.length": 8, "registration.contents": "n"})
+                            "registration.length": 8, "registration.contents": "[0123456789]"})
         self.serials.append(serial)
         token.token.maxfail = attempts
         token.set_validity_period_end((datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
         db.session.commit()
-        return token, token.get_init_detail()["registrationcode"]
+        code = token.get_init_detail()["registrationcode"]
+        self.assertRegex(code, r"^[0-9]{8}$")
+        return token, code
 
     def test_access_code_is_consumed_once_even_before_post_success(self):
         token, code = self.access_token()
