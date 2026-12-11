@@ -19,7 +19,7 @@ from sqlalchemy import select
 from privacyidea.lib.config import get_from_config
 from privacyidea.lib.resolver import get_resolver_object
 from privacyidea.lib.smtpserver import send_email_identifier
-from privacyidea.lib.token import create_tokenclass_object
+from privacyidea.lib.token import create_tokenclass_object, get_tokens
 from privacyidea.lib.user import User
 from privacyidea.lib.utils import to_unicode
 from privacyidea.models import Token, db
@@ -52,8 +52,11 @@ def _identity(login, realm):
     # User.get_specific_info() adds custom attributes. Never use it to resolve
     # a recovery destination or privileged-group membership.
     resolver = get_resolver_object(resolver_name)
-    raw = resolver.get_user_info(uid, attributes=["email", "groups"])
+    raw = resolver.get_user_info(uid, attributes=["email", "groups", "accountControl"])
     if not isinstance(raw, dict):
+        _refuse()
+    control = raw.get("accountControl")
+    if resolver_type == "ldapresolver" and (type(control) is not int or control & (0x0002 | 0x0010 | 0x00800000)):
         _refuse()
     address = raw.get("email")
     if isinstance(address, list):
@@ -197,3 +200,63 @@ def verify(login, realm, resolver, user_id, serial, transaction, code):
             db.session.delete(row)
     db.session.commit()
     return valid
+
+FACTOR_TYPES = frozenset({"webauthn", "passkey", "totp", "hotp", "paper", "email", "sms"})
+
+
+def factors(login, realm, resolver, user_id):
+    user, identity, _address = _identity(login, realm)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    return [{"serial": token.get_serial(), "type": token.get_tokentype(),
+             "description": token.token.description or "", "active": bool(token.token.active),
+             "revoked": bool(token.token.revoked), "rolloutState": str(token.token.rollout_state or "")}
+            for token in get_tokens(user=user) if token.get_tokentype() in FACTOR_TYPES]
+
+
+def retire(login, realm, resolver, user_id, replacement, serials):
+    user, identity, _address = _identity(login, realm)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    if (not isinstance(replacement, str) or not isinstance(serials, list)
+            or not 1 <= len(serials) <= 100
+            or not all(isinstance(s, str) and 1 <= len(s) <= 64 for s in serials)
+            or len(set(serials)) != len(serials) or replacement in serials):
+        _refuse()
+    # Resolve ownership via the engine, not the login/realm strings supplied by
+    # a browser. Recheck all selected rows before changing any of them.
+    owned = {token.get_serial(): token for token in get_tokens(user=user)}
+    new = owned.get(replacement)
+    if (new is None or new.get_tokentype() != "webauthn" or not new.is_active()
+            or new.is_revoked() or new.is_locked() or str(new.token.rollout_state) != "enrolled"):
+        _refuse()
+    selected = [owned.get(serial) for serial in serials]
+    if any(token is None or token.get_tokentype() not in FACTOR_TYPES for token in selected):
+        _refuse()
+    # Lock rows in a deterministic order, re-evaluate owner/state after taking
+    # the locks, and commit all revocations together.
+    rows = db.session.execute(select(Token).where(Token.serial.in_([replacement, *serials]))
+                              .order_by(Token.serial).with_for_update()
+                              .execution_options(populate_existing=True)).scalars().all()
+    if len(rows) != len(serials) + 1:
+        db.session.rollback()
+        _refuse()
+    owned = {token.get_serial(): token for token in get_tokens(user=user)}
+    new = owned.get(replacement)
+    if (new is None or new.get_tokentype() != "webauthn" or not new.is_active()
+            or new.is_revoked() or new.is_locked() or str(new.token.rollout_state) != "enrolled"):
+        db.session.rollback()
+        _refuse()
+    selected = [owned.get(serial) for serial in serials]
+    if any(token is None or token.get_tokentype() not in FACTOR_TYPES for token in selected):
+        db.session.rollback()
+        _refuse()
+    try:
+        for token in selected:
+            if not token.is_revoked():
+                token.revoke()
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    return True
