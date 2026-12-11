@@ -36,7 +36,7 @@ def _refuse():
     raise RecoveryRefused("Recovery refused")
 
 
-def _identity(login, realm):
+def _identity(login, realm, *, require_email=True):
     if not isinstance(login, str) or not isinstance(realm, str):
         _refuse()
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", login) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", realm):
@@ -64,7 +64,9 @@ def _identity(login, realm):
     if (not isinstance(address, str) or len(address) > 254 or not address
             or any(c in address for c in "\r\n,;<> ")
             or parseaddr(address)[1] != address or address.count("@") != 1):
-        _refuse()
+        address = None
+        if require_email:
+            _refuse()
     groups = raw.get("groups", [])
     if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
         _refuse()
@@ -151,7 +153,7 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
 def _locked_token(serial):
     if not isinstance(serial, str) or not re.fullmatch(PREFIX + r"[0-9a-f]{32}", serial):
         _refuse()
-    return db.session.execute(select(Token).where(Token.serial == serial).with_for_update()).scalar_one_or_none()
+    return db.session.execute(select(Token).where(Token.serial == serial).with_for_update(of=Token)).unique().scalar_one_or_none()
 
 
 def _discard(serial):
@@ -205,7 +207,7 @@ FACTOR_TYPES = frozenset({"webauthn", "passkey", "totp", "hotp", "paper", "email
 
 
 def factors(login, realm, resolver, user_id):
-    user, identity, _address = _identity(login, realm)
+    user, identity, _address = _identity(login, realm, require_email=False)
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
     return [{"serial": token.get_serial(), "type": token.get_tokentype(),
@@ -236,8 +238,8 @@ def retire(login, realm, resolver, user_id, replacement, serials):
     # Lock rows in a deterministic order, re-evaluate owner/state after taking
     # the locks, and commit all revocations together.
     rows = db.session.execute(select(Token).where(Token.serial.in_([replacement, *serials]))
-                              .order_by(Token.serial).with_for_update()
-                              .execution_options(populate_existing=True)).scalars().all()
+                              .order_by(Token.serial).with_for_update(of=Token)
+                              .execution_options(populate_existing=True)).unique().scalars().all()
     if len(rows) != len(serials) + 1:
         db.session.rollback()
         _refuse()
@@ -259,4 +261,95 @@ def retire(login, realm, resolver, user_id, replacement, serials):
     except Exception:
         db.session.rollback()
         raise
+    return True
+
+# A login code is intentionally an ordinary, assigned registration token.
+# The separate AMFAR prefix remains reserved for reset confirmation.
+ACCESS_PREFIX = "AMFAA-"
+
+
+def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, delivery):
+    if (type(digits) is not int or digits not in (6, 8)
+            or type(ttl) is not int or not 60 <= ttl <= 900
+            or type(attempts) is not int or not 1 <= attempts <= 10
+            or delivery not in ("display", "email")):
+        _refuse()
+    user, identity, address = _identity(login, realm, require_email=delivery == "email")
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    identifier = get_from_config("email.identifier") if delivery == "email" else None
+    if delivery == "email" and not identifier:
+        _refuse()
+    serial = ACCESS_PREFIX + secrets.token_hex(16)
+    expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+    # The control plane serializes issuance for an identity across its nodes.
+    # Retire existing codes first, never touch paper or normal registration tokens.
+    for previous in get_tokens(user=user, tokentype="registration"):
+        if previous.get_serial().startswith(ACCESS_PREFIX):
+            previous.revoke()
+    db.session.commit()
+    row = Token(serial, tokentype="registration", isactive=False)
+    db.session.add(row)
+    db.session.flush()
+    token = create_tokenclass_object(row)
+    try:
+        if token is None:
+            _refuse()
+        token.set_defaults()
+        token.update({"registration.length": digits, "registration.contents": "n"})
+        row.active = False
+        row.maxfail = attempts
+        row.count = 0
+        row.description = "AMFA one-time access"
+        token.set_validity_period_end(expires.isoformat())
+        token.add_user(user)
+        code = to_unicode(row.get_otpkey().getKey())
+        if len(code) != digits or not re.fullmatch(r"[0-9]+", code):
+            _refuse()
+        if delivery == "email":
+            if not send_email_identifier(identifier, address, "AMFA - one-time access",
+                                         "Jednorazowy kod dostępu / One-time access code: " + code):
+                _refuse()
+        row.active = True
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        row = db.session.execute(select(Token).where(Token.serial == serial)
+                                 .with_for_update(of=Token)).unique().scalar_one_or_none()
+        if row is not None:
+            db.session.delete(row)
+        db.session.commit()
+        raise
+    result = {"serial": serial, "expiresAt": expires.isoformat()}
+    if delivery == "display":
+        result["code"] = code
+    return result
+
+
+def admin_reset(login, realm, resolver, user_id, serials):
+    user, identity, _address = _identity(login, realm, require_email=False)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    if (not isinstance(serials, list) or not 1 <= len(serials) <= 100
+            or not all(isinstance(s, str) and 1 <= len(s) <= 64 for s in serials)
+            or len(set(serials)) != len(serials)):
+        _refuse()
+    def owned_factors():
+        return {t.get_serial(): t for t in get_tokens(user=user)
+                if t.get_tokentype() in FACTOR_TYPES
+                or (t.get_tokentype() == "registration" and t.get_serial().startswith(ACCESS_PREFIX))}
+    owned = owned_factors()
+    if not set(serials).issubset(owned):
+        _refuse()
+    rows = db.session.execute(select(Token).where(Token.serial.in_(serials))
+                              .order_by(Token.serial).with_for_update(of=Token)
+                              .execution_options(populate_existing=True)).unique().scalars().all()
+    owned = owned_factors()
+    if len(rows) != len(serials) or not set(serials).issubset(owned):
+        db.session.rollback()
+        _refuse()
+    for serial in serials:
+        if not owned[serial].is_revoked():
+            owned[serial].revoke()
+    db.session.commit()
     return True
