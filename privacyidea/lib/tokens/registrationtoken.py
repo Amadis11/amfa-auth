@@ -27,7 +27,7 @@ The code is tested in test_lib_tokens_registration.py.
 
 import logging
 
-from sqlalchemy import update
+from sqlalchemy import case, update
 from privacyidea.models import Token, db
 
 from privacyidea.lib.tokens.passwordtoken import PasswordTokenClass
@@ -193,22 +193,35 @@ class RegistrationTokenClass(PasswordTokenClass):
     @check_token_locked
     def check_otp(self, anOtpVal, counter=None, window=None, options=None):
         result = super().check_otp(anOtpVal, counter=counter, window=window, options=options)
-        if not self._amfa_access() or result < 0:
+        if not self._amfa_access():
             return result
-        # The static code is consumed atomically before reporting success.
-        # Ordinary registration codes and recovery confirmation are unchanged.
+        # One conditional update decides both consumption and failed attempts.
+        # count=1 means spent; count=2 means permanently invalidated.
         if not self.check_validity_period():
             return -1
         token_id = self.token.id
         db.session.commit()
-        claimed = db.session.execute(
-            update(Token).where(Token.id == token_id, Token.count == 0,
-                                Token.active.is_(True), Token.revoked.is_(False),
-                                Token.locked.is_(False), Token.failcount < Token.maxfail)
-            .values(count=1).execution_options(synchronize_session=False)
-        ).rowcount == 1
+        statement = update(Token).where(
+            Token.id == token_id, Token.count == 0,
+            Token.active.is_(True), Token.revoked.is_(False),
+            Token.locked.is_(False), Token.failcount < Token.maxfail)
+        if result >= 0:
+            statement = statement.values(count=1)
+        else:
+            statement = statement.values(
+                failcount=Token.failcount + 1,
+                count=case((Token.failcount + 1 >= Token.maxfail, 2), else_=0))
+            # The normal authentication loop increments failures afterwards.
+            # Do not count this same request a second time.
+            self.auth_details["amfa_access_attempt_counted"] = True
+        claimed = db.session.execute(statement.execution_options(synchronize_session=False)).rowcount == 1
         db.session.commit()
-        return 0 if claimed else -1
+        return 0 if claimed and result >= 0 else -1
+
+    def inc_failcount(self):
+        if self._amfa_access() and self.auth_details.pop("amfa_access_attempt_counted", False):
+            return self.token.failcount
+        return super().inc_failcount()
 
     @log_with(log, log_entry=False)
     @check_token_locked
