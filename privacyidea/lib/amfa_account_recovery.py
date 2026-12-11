@@ -3,7 +3,8 @@
 The caller is a separately authorized control-plane service. It owns the global
 recovery policy, quotas and re-enrollment workflow. We own directory password
 verification, trusted address lookup, native encrypted registration code storage,
-SMTP delivery and atomic verification/consumption. No OTP is returned over REST.
+atomic verification/consumption. Only the dedicated authenticated control-plane
+service receives issuance material; it alone performs SMTP delivery.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -16,9 +17,7 @@ import secrets
 
 from sqlalchemy import select
 
-from privacyidea.lib.config import get_from_config
 from privacyidea.lib.resolver import get_resolver_object
-from privacyidea.lib.smtpserver import send_email_identifier
 from privacyidea.lib.token import create_tokenclass_object, get_tokens
 from privacyidea.lib.user import User
 from privacyidea.lib.utils import to_unicode
@@ -110,9 +109,6 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
     _user, identity, address = _identity(login, realm)
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
-    identifier = get_from_config("email.identifier")
-    if not identifier:
-        _refuse()
     serial = PREFIX + secrets.token_hex(16)
     transaction = secrets.token_urlsafe(32)
     expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
@@ -139,16 +135,11 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
         code = to_unicode(row.get_otpkey().getKey())
         if len(code) != digits or not re.fullmatch(r"[0-9]+", code):
             _refuse()
-        # Explicit body: no serial, transaction ID, address or recovery URL
-        # taken from the request. The SMTP helper redacts its subject/body.
-        if not send_email_identifier(identifier, address, "AMFA - access recovery",
-                                     "Kod odzyskiwania dostępu / Access recovery code: " + code):
-            _refuse()
     except Exception:
         db.session.rollback()
         _discard(serial)
         raise
-    return {"serial": serial, "transaction": transaction}
+    return {"serial": serial, "transaction": transaction, "code": code, "recipient": address}
 
 
 def _locked_token(serial):
@@ -279,9 +270,6 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
     user, identity, address = _identity(login, realm, require_email=delivery == "email")
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
-    identifier = get_from_config("email.identifier") if delivery == "email" else None
-    if delivery == "email" and not identifier:
-        _refuse()
     serial = ACCESS_PREFIX + secrets.token_hex(16)
     expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
     # The control plane serializes issuance for an identity across its nodes.
@@ -309,10 +297,10 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
         if len(code) != digits or not re.fullmatch(r"[0-9]+", code):
             _refuse()
         if delivery == "email":
-            if not send_email_identifier(identifier, address, "AMFA - one-time access",
-                                         "Jednorazowy kod dostępu / One-time access code: " + code):
-                _refuse()
-        row.active = True
+            # Inactive until the control plane confirms SMTP accepted the message.
+            token.write_tokeninfo(MARKER + "_pending_email", sha256(address.encode("utf-8")).hexdigest())
+        else:
+            row.active = True
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -323,9 +311,36 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
         db.session.commit()
         raise
     result = {"serial": serial, "expiresAt": expires.isoformat()}
-    if delivery == "display":
-        result["code"] = code
+    result["code"] = code
+    if delivery == "email":
+        result["recipient"] = address
     return result
+
+
+def activate_access(login, realm, resolver, user_id, serial):
+    """Activate only the specific pending access code after gateway SMTP acceptance."""
+    user, identity, address = _identity(login, realm)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    if not isinstance(serial, str) or not re.fullmatch(ACCESS_PREFIX + r"[0-9a-f]{32}", serial):
+        _refuse()
+    row = db.session.execute(select(Token).where(Token.serial == serial)
+                             .with_for_update(of=Token).execution_options(populate_existing=True)).unique().scalar_one_or_none()
+    if row is None or row.tokentype != "registration" or row.revoked or row.locked:
+        db.session.rollback()
+        return False
+    if serial not in {token.get_serial() for token in get_tokens(user=user, tokentype="registration")}:
+        db.session.rollback()
+        return False
+    token = create_tokenclass_object(row)
+    marker = token.get_tokeninfo(MARKER + "_pending_email", "")
+    if not isinstance(marker, str) or not hmac.compare_digest(marker, sha256(address.encode("utf-8")).hexdigest()):
+        db.session.rollback()
+        return False
+    # Validity is set at issuance; the normal token verifier also enforces it.
+    row.active = True
+    db.session.commit()
+    return True
 
 
 def admin_reset(login, realm, resolver, user_id, serials):
