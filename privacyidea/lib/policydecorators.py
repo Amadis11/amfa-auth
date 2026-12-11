@@ -169,7 +169,7 @@ def challenge_response_allowed(func):
             # No other registration token inherits this compatibility.
             if (token_type == "registration" and token_instance.get_serial().startswith("AMFAA-")
                     and token_type not in allowed_token_types and "paper" in allowed_token_types
-                    and "paper" not in options.get(PolicyAction.DISABLED_TOKEN_TYPES, ())):
+                    and "paper" not in (options.get(PolicyAction.DISABLED_TOKEN_TYPES) or ())):
                 token_type = "paper"
             challenge_response = False
             if token_type in allowed_token_types:
