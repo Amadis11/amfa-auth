@@ -1,0 +1,199 @@
+"""AMFA account recovery: native registration codes, never usable as login tokens.
+
+The caller is a separately authorized control-plane service. It owns the global
+recovery policy, quotas and re-enrollment workflow. We own directory password
+verification, trusted address lookup, native encrypted registration code storage,
+SMTP delivery and atomic verification/consumption. No OTP is returned over REST.
+"""
+
+from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
+from hashlib import sha256
+import hmac
+import json
+import re
+import secrets
+
+from sqlalchemy import select
+
+from privacyidea.lib.config import get_from_config
+from privacyidea.lib.resolver import get_resolver_object
+from privacyidea.lib.smtpserver import send_email_identifier
+from privacyidea.lib.token import create_tokenclass_object
+from privacyidea.lib.user import User
+from privacyidea.lib.utils import to_unicode
+from privacyidea.models import Token, db
+
+PREFIX = "AMFAR-"
+MARKER = "amfa_account_recovery"
+
+
+class RecoveryRefused(ValueError):
+    pass
+
+
+def _refuse():
+    raise RecoveryRefused("Recovery refused")
+
+
+def _identity(login, realm):
+    if not isinstance(login, str) or not isinstance(realm, str):
+        _refuse()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", login) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", realm):
+        _refuse()
+    user = User(login, realm)
+    if not user.exist():
+        _refuse()
+    uid, resolver_type, resolver_name = user.get_user_identifiers()
+    if resolver_type != "ldapresolver" and not (
+        resolver_type == "sqlresolver" and resolver_name == "amfa-local-users" and user.realm == "defrealm"
+    ):
+        _refuse()
+    # User.get_specific_info() adds custom attributes. Never use it to resolve
+    # a recovery destination or privileged-group membership.
+    resolver = get_resolver_object(resolver_name)
+    raw = resolver.get_user_info(uid, attributes=["email", "groups"])
+    if not isinstance(raw, dict):
+        _refuse()
+    address = raw.get("email")
+    if isinstance(address, list):
+        address = address[0] if len(address) == 1 else None
+    if (not isinstance(address, str) or len(address) > 254 or not address
+            or any(c in address for c in "\r\n,;<> ")
+            or parseaddr(address)[1] != address or address.count("@") != 1):
+        _refuse()
+    groups = raw.get("groups", [])
+    if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
+        _refuse()
+    identity = {"login": user.login, "realm": user.realm, "resolver": resolver_name,
+                "userId": str(uid), "groups": groups}
+    return user, identity, address
+
+
+def password_identity(login, realm, password):
+    if not isinstance(password, str) or not 1 <= len(password) <= 1024:
+        _refuse()
+    user, identity, _address = _identity(login, realm)
+    if not user.check_password(password):
+        _refuse()
+    return identity
+
+
+def read_identity(login, realm, resolver, user_id):
+    _user, identity, _address = _identity(login, realm)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    return identity
+
+
+def _binding(identity, transaction, address):
+    return json.dumps({
+        "realm": identity["realm"], "resolver": identity["resolver"], "userId": identity["userId"],
+        "transaction": sha256(transaction.encode("ascii")).hexdigest(),
+        "address": sha256(address.encode("utf-8")).hexdigest(),
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def issue(login, realm, resolver, user_id, digits, ttl, attempts):
+    if type(digits) is not int or digits not in (6, 8):
+        _refuse()
+    if type(ttl) is not int or not 60 <= ttl <= 900:
+        _refuse()
+    if type(attempts) is not int or not 1 <= attempts <= 10:
+        _refuse()
+    _user, identity, address = _identity(login, realm)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    identifier = get_from_config("email.identifier")
+    if not identifier:
+        _refuse()
+    serial = PREFIX + secrets.token_hex(16)
+    transaction = secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+
+    # Disabled and unassigned from its very first INSERT. In contrast with an
+    # ordinary email token it can never become an alternative factor for the
+    # account, even between issuance and verification.
+    row = Token(serial, tokentype="registration", isactive=False)
+    db.session.add(row)
+    db.session.flush()
+    token = create_tokenclass_object(row)
+    if token is None or token.get_tokentype() != "registration":
+        db.session.rollback()
+        _refuse()
+    try:
+        token.set_defaults()
+        token.update({"registration.length": digits, "registration.contents": "n"})
+        row.active = False
+        row.maxfail = attempts
+        token.write_tokeninfo(MARKER, _binding(identity, transaction, address))
+        token.write_tokeninfo(MARKER + "_expires", expires.isoformat())
+        token.set_validity_period_end(expires.isoformat())
+        db.session.commit()
+        code = to_unicode(row.get_otpkey().getKey())
+        if not re.fullmatch(r"[0-9]{%d}" % digits, code):
+            _refuse()
+        # Explicit body: no serial, transaction ID, address or recovery URL
+        # taken from the request. The SMTP helper redacts its subject/body.
+        if not send_email_identifier(identifier, address, "AMFA - access recovery",
+                                     "Kod odzyskiwania dostępu / Access recovery code: " + code):
+            _refuse()
+    except Exception:
+        db.session.rollback()
+        _discard(serial)
+        raise
+    return {"serial": serial, "transaction": transaction}
+
+
+def _locked_token(serial):
+    if not isinstance(serial, str) or not re.fullmatch(PREFIX + r"[0-9a-f]{32}", serial):
+        _refuse()
+    return db.session.execute(select(Token).where(Token.serial == serial).with_for_update()).scalar_one_or_none()
+
+
+def _discard(serial):
+    row = _locked_token(serial)
+    if row is not None and row.tokentype == "registration" and not row.active and not row.first_owner:
+        db.session.delete(row)
+    db.session.commit()
+
+
+def verify(login, realm, resolver, user_id, serial, transaction, code):
+    if not isinstance(transaction, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", transaction):
+        _refuse()
+    _user, identity, address = _identity(login, realm)
+    if identity["resolver"] != resolver or identity["userId"] != user_id:
+        _refuse()
+    row = _locked_token(serial)
+    if row is None:
+        db.session.rollback()
+        return False
+    if row.tokentype != "registration" or row.active or row.revoked or row.locked or row.first_owner:
+        db.session.rollback()
+        return False
+    token = create_tokenclass_object(row)
+    binding = token.get_tokeninfo(MARKER, "")
+    if not isinstance(binding, str) or not hmac.compare_digest(binding, _binding(identity, transaction, address)):
+        db.session.rollback()
+        return False
+    try:
+        expired = datetime.now(timezone.utc) >= datetime.fromisoformat(token.get_tokeninfo(MARKER + "_expires", ""))
+    except (ValueError, TypeError):
+        expired = True
+    if expired or row.failcount >= row.maxfail:
+        db.session.delete(row)
+        db.session.commit()
+        return False
+    valid = (isinstance(code, str) and len(code) == row.otplen
+             and bool(re.fullmatch(r"[0-9]+", code)) and token.check_otp(code) == 0)
+    # PasswordTokenClass.check_otp does not commit or update the counter.
+    # The locked row is consumed in the same transaction, including on the
+    # last failed attempt. Replays cannot succeed even on another HA node.
+    if valid:
+        db.session.delete(row)
+    else:
+        row.failcount += 1
+        if row.failcount >= row.maxfail:
+            db.session.delete(row)
+    db.session.commit()
+    return valid
