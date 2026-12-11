@@ -56,7 +56,8 @@ def _identity(login, realm, *, require_email=True, require_enabled=True):
     if not isinstance(raw, dict):
         _refuse()
     control = raw.get("accountControl")
-    if require_enabled and resolver_type == "ldapresolver" and (type(control) is not int or control & (0x0002 | 0x0010 | 0x00800000)):
+    if (require_enabled and resolver_type == "ldapresolver"
+            and (type(control) is not int or control & (0x0002 | 0x0010 | 0x00800000))):
         _refuse()
     address = raw.get("email")
     if isinstance(address, list):
@@ -128,7 +129,7 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
         _refuse()
     try:
         token.set_defaults()
-        token.update({"registration.length": digits, "registration.contents": "n"})
+        token.update({"registration.length": digits, "registration.contents": "[0123456789]"})
         row.active = False
         row.maxfail = attempts
         token.write_tokeninfo(MARKER, _binding(identity, transaction, address))
@@ -153,7 +154,8 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
 def _locked_token(serial):
     if not isinstance(serial, str) or not re.fullmatch(PREFIX + r"[0-9a-f]{32}", serial):
         _refuse()
-    return db.session.execute(select(Token).where(Token.serial == serial).with_for_update(of=Token)).unique().scalar_one_or_none()
+    statement = select(Token).where(Token.serial == serial).with_for_update(of=Token)
+    return db.session.execute(statement).unique().scalar_one_or_none()
 
 
 def _discard(serial):
@@ -285,7 +287,7 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
     # The control plane serializes issuance for an identity across its nodes.
     # Retire existing codes first, never touch paper or normal registration tokens.
     for previous in get_tokens(user=user, tokentype="registration"):
-        if previous.get_serial().startswith(ACCESS_PREFIX):
+        if previous.get_serial().startswith(ACCESS_PREFIX) and not previous.is_revoked():
             previous.revoke()
     db.session.commit()
     row = Token(serial, tokentype="registration", isactive=False)
@@ -296,7 +298,7 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
         if token is None:
             _refuse()
         token.set_defaults()
-        token.update({"registration.length": digits, "registration.contents": "n"})
+        token.update({"registration.length": digits, "registration.contents": "[0123456789]"})
         row.active = False
         row.maxfail = attempts
         row.count = 0
