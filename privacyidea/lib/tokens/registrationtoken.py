@@ -203,14 +203,16 @@ class RegistrationTokenClass(PasswordTokenClass):
         db.session.commit()
         statement = update(Token).where(
             Token.id == token_id, Token.count == 0,
-            Token.active.is_(True), Token.revoked.is_(False),
-            Token.locked.is_(False), Token.failcount < Token.maxfail)
+            Token.active == True, Token.revoked == False,  # noqa: E712
+            Token.locked == False, Token.failcount < Token.maxfail)  # noqa: E712
         if result >= 0:
             statement = statement.values(count=1)
         else:
-            statement = statement.values(
-                failcount=Token.failcount + 1,
-                count=case((Token.failcount + 1 >= Token.maxfail, 2), else_=0))
+            # MariaDB evaluates UPDATE assignments left to right. Compute the
+            # threshold using the old failcount, before incrementing it.
+            statement = statement.ordered_values(
+                (Token.count, case((Token.failcount + 1 >= Token.maxfail, 2), else_=0)),
+                (Token.failcount, Token.failcount + 1))
             # The normal authentication loop increments failures afterwards.
             # Do not count this same request a second time.
             self.auth_details["amfa_access_attempt_counted"] = True
