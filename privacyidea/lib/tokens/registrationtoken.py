@@ -180,6 +180,16 @@ class RegistrationTokenClass(PasswordTokenClass):
     def _amfa_access(self):
         return self.get_serial().startswith("AMFAA-")
 
+    def use_for_authentication(self, options):
+        if self._amfa_access():
+            return (self.token.count == 0 and self.is_active()
+                    and not self.is_locked() and self.check_failcount()
+                    and self.check_validity_period())
+        return super().use_for_authentication(options)
+
+    def can_trigger_challenge(self, options):
+        return self.use_for_authentication(options) and super().can_trigger_challenge(options)
+
     def check_reset_failcount(self):
         if self._amfa_access():
             return False
