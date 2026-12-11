@@ -71,7 +71,6 @@ from privacyidea.lib.usersetting import (SettingsSubject, delete_user_settings, 
                                          set_user_settings)
 from privacyidea.lib.utils import is_true
 from privacyidea.lib import amfa_account_recovery as account_recovery
-from privacyidea.lib.config import get_from_config
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +80,7 @@ user_blueprint = Blueprint('user_blueprint', __name__)
 @admin_required
 @prepolicy(check_base_action, request, PolicyAction.ACCOUNT_RECOVERY)
 def amfa_account_recovery_api(operation):
-    """Private service API; only administrative access-code issuance returns a code.
+    """Private service API; issuance material is for the authorized AMFA control plane only.
 
     Requires an explicit dedicated admin policy in addition to the admin JWT.
     """
@@ -97,8 +96,6 @@ def amfa_account_recovery_api(operation):
     try:
         if operation == "status":
             return send_result(True)
-        if operation == "smtp-status":
-            return send_result(bool(get_from_config("email.identifier")))
         if operation == "identity":
             value = account_recovery.password_identity(login, realm, data.get("password"))
         elif operation == "read":
@@ -109,6 +106,8 @@ def amfa_account_recovery_api(operation):
         elif operation == "access":
             value = account_recovery.issue_access(login, realm, resolver, uid, data.get("digits"),
                                                    data.get("ttl"), data.get("attempts"), data.get("delivery"))
+        elif operation == "activate-access":
+            value = account_recovery.activate_access(login, realm, resolver, uid, data.get("serial"))
         elif operation == "admin-reset":
             value = account_recovery.admin_reset(login, realm, resolver, uid, data.get("serials"))
         elif operation == "factors":
