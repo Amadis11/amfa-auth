@@ -27,17 +27,12 @@ class AccountRecoveryTests(MyTestCase):
         super().tearDown()
 
     def issue(self, attempts=3):
-        def send(identifier, recipient, subject, body):
-            self.assertEqual(recipient, self.address)
-            self.sent.append(body.rsplit(" ", 1)[-1])
-            return True
-
-        with patch.object(recovery, "_identity", return_value=(None, self.identity, self.address)), \
-                patch.object(recovery, "get_from_config", return_value="smtp-test"), \
-                patch.object(recovery, "send_email_identifier", side_effect=send):
+        with patch.object(recovery, "_identity", return_value=(None, self.identity, self.address)):
             material = recovery.issue(*self.target, 8, 600, attempts)
         self.serials.append(material["serial"])
-        self.assertEqual(set(material), {"serial", "transaction"})
+        self.assertEqual(set(material), {"serial", "transaction", "code", "recipient"})
+        self.assertEqual(material["recipient"], self.address)
+        self.sent.append(material["code"])
         self.assertRegex(self.sent[-1], r"^[0-9]{8}$")
         return material
 
