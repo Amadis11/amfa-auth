@@ -27,6 +27,9 @@ The code is tested in test_lib_tokens_registration.py.
 
 import logging
 
+from sqlalchemy import update
+from privacyidea.models import Token, db
+
 from privacyidea.lib.tokens.passwordtoken import PasswordTokenClass
 from privacyidea.lib.log import log_with
 from privacyidea.lib.decorators import check_token_locked
@@ -89,6 +92,8 @@ class RegistrationTokenClass(PasswordTokenClass):
                 }
 
     """
+
+    owned_tokeninfo_keys = frozenset({'amfa_account_recovery', 'amfa_account_recovery_expires'})
 
     password_detail_key = "registrationcode"  # nosec B105 # key name
     default_length = DEFAULT_LENGTH
@@ -171,6 +176,39 @@ class RegistrationTokenClass(PasswordTokenClass):
         # We always generate the registration code, so we need to set this parameter
         param["genkey"] = 1
         PasswordTokenClass.update(self, param)
+
+    def _amfa_access(self):
+        return self.get_serial().startswith("AMFAA-")
+
+    def check_reset_failcount(self):
+        if self._amfa_access():
+            return False
+        return super().check_reset_failcount()
+
+    def reset(self):
+        if not self._amfa_access():
+            return super().reset()
+
+    @log_with(log, log_entry=False)
+    @check_token_locked
+    def check_otp(self, anOtpVal, counter=None, window=None, options=None):
+        result = super().check_otp(anOtpVal, counter=counter, window=window, options=options)
+        if not self._amfa_access() or result < 0:
+            return result
+        # The static code is consumed atomically before reporting success.
+        # Ordinary registration codes and recovery confirmation are unchanged.
+        if not self.check_validity_period():
+            return -1
+        token_id = self.token.id
+        db.session.commit()
+        claimed = db.session.execute(
+            update(Token).where(Token.id == token_id, Token.count == 0,
+                                Token.active.is_(True), Token.revoked.is_(False),
+                                Token.locked.is_(False), Token.failcount < Token.maxfail)
+            .values(count=1).execution_options(synchronize_session=False)
+        ).rowcount == 1
+        db.session.commit()
+        return 0 if claimed else -1
 
     @log_with(log, log_entry=False)
     @check_token_locked
