@@ -16,6 +16,7 @@ import re
 import secrets
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from privacyidea.lib.resolver import get_resolver_object
 from privacyidea.lib.token import create_tokenclass_object, get_tokens
@@ -25,6 +26,29 @@ from privacyidea.models import Token, db
 
 PREFIX = "AMFAR-"
 MARKER = "amfa_account_recovery"
+SERIAL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+SERIAL_SUFFIX = r"(?:[A-Z2-7]{9}|[0-9a-f]{32})"
+
+
+def _valid_serial(serial, prefix):
+    return isinstance(serial, str) and re.fullmatch(re.escape(prefix) + SERIAL_SUFFIX, serial) is not None
+
+
+def _allocate_serial_row(prefix):
+    """Reserve a 15-character serial via the existing unique DB constraint, including concurrent HA issuance."""
+    for _ in range(16):
+        serial = prefix + "".join(secrets.choice(SERIAL_ALPHABET) for _ in range(9))
+        row = Token(serial, tokentype="registration", isactive=False)
+        try:
+            with db.session.begin_nested():
+                db.session.add(row)
+                db.session.flush()
+        except IntegrityError:
+            if db.session.execute(select(Token.id).where(Token.serial == serial)).scalar_one_or_none() is None:
+                raise
+            continue
+        return serial, row
+    _refuse()
 
 
 class RecoveryRefused(ValueError):
@@ -109,16 +133,13 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
     _user, identity, address = _identity(login, realm)
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
-    serial = PREFIX + secrets.token_hex(16)
     transaction = secrets.token_urlsafe(32)
     expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
 
     # Disabled and unassigned from its very first INSERT. In contrast with an
     # ordinary email token it can never become an alternative factor for the
     # account, even between issuance and verification.
-    row = Token(serial, tokentype="registration", isactive=False)
-    db.session.add(row)
-    db.session.flush()
+    serial, row = _allocate_serial_row(PREFIX)
     token = create_tokenclass_object(row)
     if token is None or token.get_tokentype() != "registration":
         db.session.rollback()
@@ -143,7 +164,7 @@ def issue(login, realm, resolver, user_id, digits, ttl, attempts):
 
 
 def _locked_token(serial):
-    if not isinstance(serial, str) or not re.fullmatch(PREFIX + r"[0-9a-f]{32}", serial):
+    if not _valid_serial(serial, PREFIX):
         _refuse()
     statement = select(Token).where(Token.serial == serial).with_for_update(of=Token)
     return db.session.execute(statement).unique().scalar_one_or_none()
@@ -270,7 +291,6 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
     user, identity, address = _identity(login, realm, require_email=delivery == "email")
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
-    serial = ACCESS_PREFIX + secrets.token_hex(16)
     expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
     # The control plane serializes issuance for an identity across its nodes.
     # Retire existing codes first, never touch paper or normal registration tokens.
@@ -278,9 +298,7 @@ def issue_access(login, realm, resolver, user_id, digits, ttl, attempts, deliver
         if previous.get_serial().startswith(ACCESS_PREFIX) and not previous.is_revoked():
             previous.revoke()
     db.session.commit()
-    row = Token(serial, tokentype="registration", isactive=False)
-    db.session.add(row)
-    db.session.flush()
+    serial, row = _allocate_serial_row(ACCESS_PREFIX)
     token = create_tokenclass_object(row)
     try:
         if token is None:
@@ -323,7 +341,7 @@ def activate_access(login, realm, resolver, user_id, serial):
     user, identity, address = _identity(login, realm)
     if identity["resolver"] != resolver or identity["userId"] != user_id:
         _refuse()
-    if not isinstance(serial, str) or not re.fullmatch(ACCESS_PREFIX + r"[0-9a-f]{32}", serial):
+    if not _valid_serial(serial, ACCESS_PREFIX):
         _refuse()
     row = db.session.execute(select(Token).where(Token.serial == serial)
                              .with_for_update(of=Token).execution_options(populate_existing=True)).unique().scalar_one_or_none()
