@@ -32,6 +32,8 @@ class AccountRecoveryTests(MyTestCase):
         self.serials.append(material["serial"])
         self.assertEqual(set(material), {"serial", "transaction", "code", "recipient"})
         self.assertEqual(material["recipient"], self.address)
+        self.assertRegex(material["serial"], r"^AMFAR-[A-Z2-7]{9}$")
+        self.assertEqual(len(material["serial"]), 15)
         self.sent.append(material["code"])
         self.assertRegex(self.sent[-1], r"^[0-9]{8}$")
         return material
@@ -42,7 +44,7 @@ class AccountRecoveryTests(MyTestCase):
 
     def access_token(self, attempts=3, digits=8, code=None, pin=None):
         from datetime import datetime, timedelta, timezone
-        serial = "AMFAA-" + uuid4().hex
+        serial = "AMFAA-" + "".join(recovery.secrets.choice(recovery.SERIAL_ALPHABET) for _ in range(9))
         params = {"type": "registration", "serial": serial,
                   "registration.length": digits, "registration.contents": "[0123456789]"}
         if pin is not None:
@@ -233,3 +235,23 @@ class AccountRecoveryTests(MyTestCase):
         wrong = {**material, "transaction": "a" * 43}
         self.assertFalse(self.verify(wrong, self.sent[-1]))
         self.assertTrue(self.verify(material, self.sent[-1]))
+
+    def test_short_serial_allocation_retries_collision(self):
+        for prefix in (recovery.PREFIX, recovery.ACCESS_PREFIX):
+            with self.subTest(prefix=prefix):
+                with patch.object(recovery.secrets, "choice", side_effect=list("A" * 18 + "B" * 9)):
+                    first, _ = recovery._allocate_serial_row(prefix)
+                    self.serials.append(first)
+                    second, _ = recovery._allocate_serial_row(prefix)
+                    self.serials.append(second)
+                db.session.commit()
+                self.assertEqual(first, prefix + "A" * 9)
+                self.assertEqual(second, prefix + "B" * 9)
+                self.assertEqual(len(second), 15)
+
+    def test_legacy_and_short_serial_formats_are_accepted(self):
+        for prefix in (recovery.PREFIX, recovery.ACCESS_PREFIX):
+            self.assertTrue(recovery._valid_serial(prefix + "a" * 32, prefix))
+            self.assertTrue(recovery._valid_serial(prefix + "ABCDEFG23", prefix))
+            self.assertFalse(recovery._valid_serial(prefix + "0" * 9, prefix))
+            self.assertFalse(recovery._valid_serial(prefix + "A" * 8, prefix))
