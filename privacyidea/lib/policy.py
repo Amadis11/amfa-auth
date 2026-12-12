@@ -2411,6 +2411,12 @@ def get_static_policy_definitions(scope=None):
                           "subscriptions."),
                 'mainmenu': [MAIN_MENU.COMPONENTS],
                 'group': GROUP.SYSTEM},
+            PolicyAction.ACCOUNT_RECOVERY: {
+                'type': 'bool',
+                'desc': _("Allow the AMFA control-plane service to verify recovery identity "
+                          "and issue isolated registration codes."),
+                'mainmenu': [],
+                'group': GROUP.GENERAL},
             PolicyAction.TRIGGERCHALLENGE: {
                 'type': 'bool',
                 'desc': _("The Admin is allowed to trigger a challenge for "

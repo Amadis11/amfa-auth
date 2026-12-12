@@ -63,17 +63,66 @@ from privacyidea.lib.error import PolicyError, UserError
 from privacyidea.lib.event import event
 from privacyidea.lib.auth import ROLE
 from privacyidea.lib.policies.actions import PolicyAction
-from privacyidea.lib.policy import get_allowed_custom_attributes
+from privacyidea.lib.policy import get_allowed_custom_attributes, Match, SCOPE
 from privacyidea.lib.realm import get_realms, get_realms_of_resolver, split_realms
 from privacyidea.lib.user import (get_user_list, count_users, create_user, User, is_attribute_at_all,
                                   get_user_from_param)
 from privacyidea.lib.usersetting import (SettingsSubject, delete_user_settings, get_user_settings,
                                          set_user_settings)
 from privacyidea.lib.utils import is_true
+from privacyidea.lib import amfa_account_recovery as account_recovery
 
 log = logging.getLogger(__name__)
 
 user_blueprint = Blueprint('user_blueprint', __name__)
+
+@user_blueprint.route('/account-recovery/<operation>', methods=['POST'])
+@admin_required
+@prepolicy(check_base_action, request, PolicyAction.ACCOUNT_RECOVERY)
+def amfa_account_recovery_api(operation):
+    """Private service API; issuance material is for the authorized AMFA control plane only.
+
+    Requires an explicit dedicated admin policy in addition to the admin JWT.
+    """
+    admin = g.logged_in_user
+    data = request.all_data
+    login, realm = data.get("user"), data.get("realm")
+    resolver, uid = data.get("resolver"), data.get("user_id")
+    # Match.any is opt-in, unlike allowed() when the admin scope is empty.
+    if not Match.generic(g, scope=SCOPE.ADMIN, action=PolicyAction.ACCOUNT_RECOVERY,
+                         adminuser=admin.get("username"), adminrealm=admin.get("realm"),
+                         realm=realm, resolver=resolver, user=login).any():
+        raise PolicyError("Recovery service not authorized")
+    try:
+        if operation == "status":
+            return send_result(True)
+        if operation == "identity":
+            value = account_recovery.password_identity(login, realm, data.get("password"))
+        elif operation == "read":
+            value = account_recovery.read_identity(login, realm, resolver, uid)
+        elif operation == "issue":
+            value = account_recovery.issue(login, realm, resolver, uid,
+                                           data.get("digits"), data.get("ttl"), data.get("attempts"))
+        elif operation == "access":
+            value = account_recovery.issue_access(login, realm, resolver, uid, data.get("digits"),
+                                                   data.get("ttl"), data.get("attempts"), data.get("delivery"))
+        elif operation == "activate-access":
+            value = account_recovery.activate_access(login, realm, resolver, uid, data.get("serial"))
+        elif operation == "admin-reset":
+            value = account_recovery.admin_reset(login, realm, resolver, uid, data.get("serials"))
+        elif operation == "factors":
+            value = account_recovery.factors(login, realm, resolver, uid)
+        elif operation == "retire":
+            value = account_recovery.retire(login, realm, resolver, uid, data.get("replacement"), data.get("serials"))
+        elif operation == "verify":
+            value = account_recovery.verify(login, realm, resolver, uid, data.get("serial"),
+                                             data.get("transaction_id"), data.get("otp"))
+        else:
+            raise PolicyError("Unknown recovery operation")
+    except account_recovery.RecoveryRefused:
+        return send_result(False)
+    return send_result(value)
+
 
 
 @user_blueprint.route('/', methods=['GET'])

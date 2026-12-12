@@ -27,6 +27,9 @@ The code is tested in test_lib_tokens_registration.py.
 
 import logging
 
+from sqlalchemy import case, select, update
+from privacyidea.models import Token, db
+
 from privacyidea.lib.tokens.passwordtoken import PasswordTokenClass
 from privacyidea.lib.log import log_with
 from privacyidea.lib.decorators import check_token_locked
@@ -89,6 +92,8 @@ class RegistrationTokenClass(PasswordTokenClass):
                 }
 
     """
+
+    owned_tokeninfo_keys = frozenset({'amfa_account_recovery', 'amfa_account_recovery_expires'})
 
     password_detail_key = "registrationcode"  # nosec B105 # key name
     default_length = DEFAULT_LENGTH
@@ -171,6 +176,86 @@ class RegistrationTokenClass(PasswordTokenClass):
         # We always generate the registration code, so we need to set this parameter
         param["genkey"] = 1
         PasswordTokenClass.update(self, param)
+
+    def _amfa_access(self):
+        return self.get_serial().startswith("AMFAA-")
+
+    def use_for_authentication(self, options):
+        if self._amfa_access():
+            return (self.token.count == 0 and self.is_active()
+                    and not self.is_locked() and self.check_failcount()
+                    and self.check_validity_period())
+        return super().use_for_authentication(options)
+
+    def can_trigger_challenge(self, options):
+        return self.use_for_authentication(options) and super().can_trigger_challenge(options)
+
+    def check_reset_failcount(self):
+        if self._amfa_access():
+            return False
+        return super().check_reset_failcount()
+
+    def reset(self):
+        if not self._amfa_access():
+            return super().reset()
+
+    @log_with(log, log_entry=False)
+    @check_token_locked
+    def check_otp(self, anOtpVal, counter=None, window=None, options=None):
+        if not self._amfa_access():
+            return super().check_otp(anOtpVal, counter=counter, window=window, options=options)
+        self.auth_details.pop("amfa_access_wrong_otp", None)
+        # An eight-digit recovery code cannot match a six-digit TOTP, and
+        # a FIDO assertion is not a numeric OTP attempt at all.
+        if (not isinstance(anOtpVal, str) or len(anOtpVal) != self.token.otplen
+                or not anOtpVal.isascii() or not anOtpVal.isdigit()
+                or not self.check_validity_period()
+                or any((options or {}).get(key) for key in
+                       ("credential_id", "credentialid", "signature", "signaturedata",
+                        "authenticatorData", "authenticatordata"))):
+            return -1
+        result = super().check_otp(anOtpVal, counter=counter, window=window, options=options)
+        token_id = self.token.id
+        if result < 0:
+            # Checking one candidate is not yet a failed authentication.
+            # The normal dispatcher calls inc_failcount only if no candidate
+            # succeeds (or the explicit serial-only OTP check fails).
+            self.auth_details["amfa_access_wrong_otp"] = token_id
+            return -1
+        db.session.commit()
+        claimed = db.session.execute(
+            self._unused_access(token_id).values(count=1)
+            .execution_options(synchronize_session=False)
+        ).rowcount == 1
+        db.session.commit()
+        return 0 if claimed else -1
+
+    @staticmethod
+    def _unused_access(token_id):
+        # count=1 is spent; count=2 is permanently invalidated.
+        return update(Token).where(
+            Token.id == token_id, Token.count == 0,
+            Token.active == True, Token.revoked == False,  # noqa: E712
+            Token.locked == False, Token.failcount < Token.maxfail)  # noqa: E712
+
+    def inc_failcount(self):
+        token_id = self.auth_details.pop("amfa_access_wrong_otp", None)
+        if token_id is None:
+            if not self._amfa_access():
+                return super().inc_failcount()
+            # No eligible OTP was actually tested: e.g. initial challenge,
+            # wrong primary password, wrong length, or unrelated assertion.
+            return self.token.failcount
+        db.session.commit()
+        # MariaDB evaluates UPDATE assignments left to right. Compute the
+        # threshold using the old failcount, before incrementing it.
+        statement = self._unused_access(token_id).ordered_values(
+            (Token.count, case((Token.failcount + 1 >= Token.maxfail, 2), else_=0)),
+            (Token.failcount, Token.failcount + 1))
+        db.session.execute(statement.execution_options(synchronize_session=False))
+        count = db.session.execute(select(Token.failcount).where(Token.id == token_id)).scalar_one_or_none()
+        db.session.commit()
+        return count if count is not None else 0
 
     @log_with(log, log_entry=False)
     @check_token_locked
